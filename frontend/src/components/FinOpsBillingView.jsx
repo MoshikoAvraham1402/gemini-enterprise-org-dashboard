@@ -3,7 +3,7 @@ import EChartBox from './EChartBox';
 import { Receipt, Search, PiggyBank, CreditCard, TrendingUp } from 'lucide-react';
 import { formatCurrency, formatNumber, formatReadableDate } from '../utils/formatters';
 
-export default function FinOpsBillingView({ billing, kpis, darkMode = true }) {
+export default function FinOpsBillingView({ billing, kpis, darkMode = false }) {
   const [skuSearch, setSkuSearch] = useState('');
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
@@ -29,46 +29,54 @@ export default function FinOpsBillingView({ billing, kpis, darkMode = true }) {
 
   const dailyBilling = billing?.daily_trend || [];
   const chartOption = useMemo(() => {
-    const axisColor = darkMode ? '#a1a1aa' : '#52525b';
-    const gridLine = darkMode ? 'rgba(63,63,70,0.45)' : 'rgba(228,228,231,0.9)';
+    const axisColor = darkMode ? '#9AA0A6' : '#5F6368';
+    const gridLine = darkMode ? 'rgba(60,64,67,0.6)' : 'rgba(218,220,224,0.85)';
     return {
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
-        backgroundColor: darkMode ? 'rgba(12,12,15,0.96)' : 'rgba(255,255,255,0.96)',
-        borderColor: darkMode ? '#27272a' : '#e4e4e7',
-        textStyle: { color: darkMode ? '#fafafa' : '#09090b', fontSize: 12 },
+        backgroundColor: darkMode ? '#282A2C' : '#FFFFFF',
+        borderColor: darkMode ? '#3C4043' : '#DDE3EA',
+        borderRadius: 12,
+        textStyle: { color: darkMode ? '#E3E3E3' : '#1F1F1F', fontSize: 12 },
+        extraCssText: 'box-shadow: 0 4px 16px rgba(60,64,67,0.16);',
         confine: true,
       },
       legend: {
         top: 0,
         right: isMobile ? 'center' : 0,
+        icon: 'roundRect',
+        itemWidth: 11,
+        itemHeight: 11,
         textStyle: { color: axisColor, fontSize: isMobile ? 10 : 11 },
       },
-      grid: { left: isMobile ? 42 : 54, right: isMobile ? 10 : 20, top: 34, bottom: 28 },
+      grid: { left: isMobile ? 42 : 54, right: isMobile ? 10 : 20, top: 36, bottom: 28 },
       xAxis: {
         type: 'category',
         data: dailyBilling.map((d) => formatReadableDate(d.day)),
         axisLabel: { color: axisColor, fontSize: isMobile ? 10 : 11, hideOverlap: true },
+        axisLine: { lineStyle: { color: gridLine } },
+        axisTick: { show: false },
       },
       yAxis: {
         type: 'value',
         axisLabel: { color: axisColor, fontSize: isMobile ? 10 : 11, formatter: (v) => `$${v}` },
-        splitLine: { lineStyle: { color: gridLine } },
+        splitLine: { lineStyle: { color: gridLine, type: 'dashed' } },
       },
       series: [
         {
           name: 'Gross Spend ($)',
           type: 'bar',
-          itemStyle: { color: '#3b82f6', borderRadius: [4, 4, 0, 0] },
+          barMaxWidth: 26,
+          itemStyle: { color: '#4285F4', borderRadius: [5, 5, 0, 0] },
           data: dailyBilling.map((d) => Number(d.gross_usd || 0)),
         },
         {
           name: 'Net Invoice ($)',
           type: 'line',
           smooth: true,
-          lineStyle: { width: 2.5, color: '#10b981' },
-          itemStyle: { color: '#10b981' },
+          lineStyle: { width: 2.5, color: '#34A853' },
+          itemStyle: { color: '#34A853' },
           data: dailyBilling.map((d) => Number(d.net_usd || 0)),
         },
       ],
@@ -79,89 +87,97 @@ export default function FinOpsBillingView({ billing, kpis, darkMode = true }) {
     <div className="space-y-6">
       {/* FinOps Summary KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0c0c0f] p-4 sm:p-5 shadow-sm">
-          <div className="flex items-center gap-2 text-xs text-zinc-500">
-            <CreditCard className="w-4 h-4 text-blue-500" />
+        <div className="g-card p-5">
+          <div className="flex items-center gap-2.5 text-xs font-semibold text-[#444746] dark:text-[#C4C7C5]">
+            <span className="h-8 w-8 rounded-xl bg-[#E8F0FE] dark:bg-[#1A2F4B] text-[#1A73E8] dark:text-[#8AB4F8] flex items-center justify-center">
+              <CreditCard className="w-4 h-4" />
+            </span>
             <span>Net Invoice Spend</span>
           </div>
-          <p className="mt-2 font-mono text-2xl font-bold text-zinc-950 dark:text-zinc-50">
+          <p className="mt-3.5 font-mono text-[28px] leading-none font-bold text-[#1F1F1F] dark:text-[#E3E3E3]">
             {formatCurrency(billing?.net_usd || 0)}
           </p>
-          <p className="mt-1 font-mono text-[11px] text-zinc-500">
+          <p className="mt-2 font-mono text-[11px] text-[#5F6368] dark:text-[#9AA0A6]">
             Gross {formatCurrency(billing?.gross_usd || 0)} · Credits {formatCurrency(billing?.credits_usd || 0)}
           </p>
         </div>
 
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0c0c0f] p-4 sm:p-5 shadow-sm">
-          <div className="flex items-center gap-2 text-xs text-zinc-500">
-            <Receipt className="w-4 h-4 text-violet-500" />
+        <div className="g-card p-5">
+          <div className="flex items-center gap-2.5 text-xs font-semibold text-[#444746] dark:text-[#C4C7C5]">
+            <span className="h-8 w-8 rounded-xl bg-[#F3E8FD] dark:bg-[#2E1F3F] text-[#9334E6] dark:text-[#C58AF9] flex items-center justify-center">
+              <Receipt className="w-4 h-4" />
+            </span>
             <span>Seat Subscriptions</span>
           </div>
-          <p className="mt-2 font-mono text-2xl font-bold text-zinc-950 dark:text-zinc-50">
+          <p className="mt-3.5 font-mono text-[28px] leading-none font-bold text-[#1F1F1F] dark:text-[#E3E3E3]">
             {formatCurrency(billing?.subscriptions_usd || 0)}
           </p>
-          <p className="mt-1 font-mono text-[11px] text-zinc-500">
+          <p className="mt-2 font-mono text-[11px] text-[#5F6368] dark:text-[#9AA0A6]">
             Index {formatCurrency(billing?.data_index_usd || 0)} · Overages {formatCurrency(billing?.overage_usd || 0)}
           </p>
         </div>
 
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0c0c0f] p-4 sm:p-5 shadow-sm">
-          <div className="flex items-center gap-2 text-xs text-zinc-500">
-            <PiggyBank className="w-4 h-4 text-emerald-500" />
+        <div className="g-card p-5">
+          <div className="flex items-center gap-2.5 text-xs font-semibold text-[#444746] dark:text-[#C4C7C5]">
+            <span className="h-8 w-8 rounded-xl bg-[#E6F4EA] dark:bg-[#0D2818] text-[#188038] dark:text-[#81C995] flex items-center justify-center">
+              <PiggyBank className="w-4 h-4" />
+            </span>
             <span>Prompt Cache Savings</span>
           </div>
-          <p className="mt-2 font-mono text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+          <p className="mt-3.5 font-mono text-[28px] leading-none font-bold text-[#137333] dark:text-[#81C995]">
             {formatCurrency(kpis?.cache_savings_usd || 0)}
           </p>
-          <p className="mt-1 font-mono text-[11px] text-zinc-500">
+          <p className="mt-2 font-mono text-[11px] text-[#5F6368] dark:text-[#9AA0A6]">
             API-equivalent value: {formatCurrency(kpis?.est_cost_usd || 0)}
           </p>
         </div>
 
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0c0c0f] p-4 sm:p-5 shadow-sm">
-          <div className="flex items-center gap-2 text-xs text-zinc-500">
-            <TrendingUp className="w-4 h-4 text-amber-500" />
+        <div className="g-card p-5">
+          <div className="flex items-center gap-2.5 text-xs font-semibold text-[#444746] dark:text-[#C4C7C5]">
+            <span className="h-8 w-8 rounded-xl bg-[#FEF7E0] dark:bg-[#33270A] text-[#E37400] dark:text-[#FDD663] flex items-center justify-center">
+              <TrendingUp className="w-4 h-4" />
+            </span>
             <span>Cost per Active User</span>
           </div>
-          <p className="mt-2 font-mono text-2xl font-bold text-zinc-950 dark:text-zinc-50">
+          <p className="mt-3.5 font-mono text-[28px] leading-none font-bold text-[#1F1F1F] dark:text-[#E3E3E3]">
             {formatCurrency(kpis?.cost_per_active_user || 0)}
           </p>
-          <p className="mt-1 font-mono text-[11px] text-zinc-500">
+          <p className="mt-2 font-mono text-[11px] text-[#5F6368] dark:text-[#9AA0A6]">
             Across {formatNumber(kpis?.active_users || 0)} active user(s)
           </p>
         </div>
       </div>
 
       {/* Daily Billing Trend */}
-      <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0c0c0f] p-4 sm:p-5 shadow-sm">
-        <h3 className="text-sm font-bold text-zinc-950 dark:text-zinc-50 mb-1">
+      <div className="g-card p-5 sm:p-6">
+        <h3 className="text-sm font-bold text-[#1F1F1F] dark:text-[#E3E3E3] mb-1">
           Daily Gemini Enterprise & Vertex AI Search Cloud Billing Spend
         </h3>
-        <p className="text-[11px] sm:text-xs text-zinc-500 dark:text-zinc-400 mb-4 font-mono break-all">
+        <p className="text-[11px] sm:text-xs text-[#5F6368] dark:text-[#9AA0A6] mb-4 font-mono break-all">
           Source: {billing?.enabled ? billing.table : 'Not configured (set BILLING_EXPORT_TABLE)'}
         </p>
         {dailyBilling.length > 0 ? (
-          <EChartBox option={chartOption} style={{ height: isMobile ? 240 : 280, width: '100%' }} notMerge />
+          <EChartBox option={chartOption} style={{ height: isMobile ? 240 : 285, width: '100%' }} notMerge />
         ) : (
-          <div className="h-44 flex items-center justify-center text-xs text-zinc-500 text-center px-4">
+          <div className="h-44 flex items-center justify-center text-xs text-[#5F6368] text-center px-4">
             No Gemini Enterprise billing line items recorded in this date window. Try widening the range to 90D.
           </div>
         )}
       </div>
 
       {/* Searchable Live Cloud Billing SKU Ledger */}
-      <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0c0c0f] overflow-hidden shadow-sm">
-        <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="g-card overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-[#EEF3F8] dark:border-[#282A2C] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-bold text-zinc-950 dark:text-zinc-50">
+            <h3 className="text-sm font-bold text-[#1F1F1F] dark:text-[#E3E3E3]">
               Live Cloud Billing SKU Ledger ({filteredSkus.length})
             </h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="text-xs text-[#5F6368] dark:text-[#9AA0A6]">
               Subscriptions, Data Index storage, and pay-as-you-go overages from GCP Billing Export
             </p>
           </div>
-          <div className="relative w-full sm:w-60">
-            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="relative w-full sm:w-64">
+            <Search className="w-3.5 h-3.5 text-[#5F6368] absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               id="sku-search-input"
               name="skuSearch"
@@ -169,32 +185,32 @@ export default function FinOpsBillingView({ billing, kpis, darkMode = true }) {
               value={skuSearch}
               onChange={(e) => setSkuSearch(e.target.value)}
               placeholder="Filter SKUs or projects..."
-              className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090b] pl-8 pr-3 py-1.5 text-xs text-zinc-950 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              className="w-full rounded-full border border-[#DDE3EA] dark:border-[#3C4043] bg-[#F8FAFD] dark:bg-[#282A2C] pl-9 pr-3.5 py-1.5 text-xs text-[#1F1F1F] dark:text-[#E3E3E3] focus:outline-none focus:ring-2 focus:ring-[#1A73E8]/30 focus:border-[#1A73E8]"
             />
           </div>
         </div>
 
         {/* Mobile SKU Cards */}
-        <div className="md:hidden divide-y divide-zinc-100 dark:divide-zinc-800/80">
+        <div className="md:hidden divide-y divide-[#EEF3F8] dark:divide-[#282A2C]">
           {filteredSkus.map((s, idx) => (
             <div key={idx} className="p-4 space-y-1.5">
               <div className="flex items-start justify-between gap-2">
-                <p className="text-xs font-semibold text-zinc-950 dark:text-zinc-50 leading-snug">{s.sku_desc}</p>
-                <span className="font-mono text-xs font-bold text-zinc-950 dark:text-zinc-50 shrink-0">
+                <p className="text-xs font-semibold text-[#1F1F1F] dark:text-[#E3E3E3] leading-snug">{s.sku_desc}</p>
+                <span className="font-mono text-xs font-bold text-[#1F1F1F] dark:text-[#E3E3E3] shrink-0">
                   {formatCurrency(s.net_usd)}
                 </span>
               </div>
-              <p className="text-[11px] font-mono text-zinc-500">
+              <p className="text-[11px] font-mono text-[#5F6368] dark:text-[#9AA0A6]">
                 {s.service_desc} · {s.project_id || '—'}
               </p>
-              <p className="text-[11px] font-mono text-zinc-500">
+              <p className="text-[11px] font-mono text-[#5F6368] dark:text-[#9AA0A6]">
                 Gross {formatCurrency(s.gross_usd)} · Credits{' '}
-                <span className="text-emerald-600 dark:text-emerald-400">{formatCurrency(s.credits_usd)}</span>
+                <span className="text-[#137333] dark:text-[#81C995]">{formatCurrency(s.credits_usd)}</span>
               </p>
             </div>
           ))}
           {filteredSkus.length === 0 && (
-            <div className="py-8 text-center text-xs text-zinc-500">No matching billing SKUs found.</div>
+            <div className="py-8 text-center text-xs text-[#5F6368]">No matching billing SKUs found.</div>
           )}
         </div>
 
@@ -202,7 +218,7 @@ export default function FinOpsBillingView({ billing, kpis, darkMode = true }) {
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-zinc-100 dark:bg-zinc-900/90 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 border-b border-zinc-200 dark:border-zinc-800">
+              <tr className="bg-[#F0F4F9] dark:bg-[#282A2C] text-[11px] font-bold uppercase tracking-wider text-[#5F6368] dark:text-[#9AA0A6] border-b border-[#DDE3EA] dark:border-[#333537]">
                 <th className="py-3 px-4">Service</th>
                 <th className="py-3 px-3">SKU Description</th>
                 <th className="py-3 px-3">Project</th>
@@ -211,26 +227,26 @@ export default function FinOpsBillingView({ billing, kpis, darkMode = true }) {
                 <th className="py-3 px-4 text-right">Net ($)</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80 text-xs">
+            <tbody className="divide-y divide-[#EEF3F8] dark:divide-[#282A2C] text-xs">
               {filteredSkus.map((s, idx) => (
-                <tr key={idx} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors">
-                  <td className="py-3 px-4 font-medium text-zinc-800 dark:text-zinc-200">{s.service_desc}</td>
-                  <td className="py-3 px-3 text-zinc-950 dark:text-zinc-50">{s.sku_desc}</td>
-                  <td className="py-3 px-3 font-mono text-zinc-500">{s.project_id || '—'}</td>
-                  <td className="py-3 px-3 text-right font-mono text-zinc-700 dark:text-zinc-300">
+                <tr key={idx} className="hover:bg-[#F0F4F9]/60 dark:hover:bg-[#282A2C]/60 transition-colors">
+                  <td className="py-3.5 px-4 font-semibold text-[#444746] dark:text-[#C4C7C5]">{s.service_desc}</td>
+                  <td className="py-3.5 px-3 text-[#1F1F1F] dark:text-[#E3E3E3]">{s.sku_desc}</td>
+                  <td className="py-3.5 px-3 font-mono text-[#5F6368] dark:text-[#9AA0A6]">{s.project_id || '—'}</td>
+                  <td className="py-3.5 px-3 text-right font-mono text-[#444746] dark:text-[#C4C7C5]">
                     {formatCurrency(s.gross_usd)}
                   </td>
-                  <td className="py-3 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400">
+                  <td className="py-3.5 px-3 text-right font-mono text-[#137333] dark:text-[#81C995]">
                     {formatCurrency(s.credits_usd)}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono font-semibold text-zinc-950 dark:text-zinc-50">
+                  <td className="py-3.5 px-4 text-right font-mono font-bold text-[#1F1F1F] dark:text-[#E3E3E3]">
                     {formatCurrency(s.net_usd)}
                   </td>
                 </tr>
               ))}
               {filteredSkus.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-xs text-zinc-500">
+                  <td colSpan={6} className="py-8 text-center text-xs text-[#5F6368]">
                     No matching billing SKUs found for this period.
                   </td>
                 </tr>

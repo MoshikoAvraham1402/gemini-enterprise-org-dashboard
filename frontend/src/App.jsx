@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import axios from 'axios';
 import {
-  Sparkles,
   Sun,
   Moon,
   RefreshCw,
@@ -29,6 +28,24 @@ import FinOpsBillingView from './components/FinOpsBillingView';
 import SinkSetupModal from './components/SinkSetupModal';
 import { formatClockTime } from './utils/formatters';
 
+function GeminiSparkleLogo({ className = 'w-6 h-6' }) {
+  return (
+    <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="geminiGrad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#4285F4" />
+          <stop offset="52%" stopColor="#9B72CB" />
+          <stop offset="100%" stopColor="#D96570" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M14 2C14 8.627 19.373 14 26 14C19.373 14 14 19.373 14 26C14 19.373 8.627 14 2 14C8.627 14 14 8.627 14 2Z"
+        fill="url(#geminiGrad)"
+      />
+    </svg>
+  );
+}
+
 const apiClient = axios.create({
   timeout: 45000,
   headers: {
@@ -37,14 +54,14 @@ const apiClient = axios.create({
 });
 
 const CACHE_PREFIX = 'ge_dash_v1:';
-const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes stale-while-revalidate window
+const CACHE_TTL_MS = 30 * 60 * 1000;
 
 function readCachedDashboard(key) {
   try {
     const raw = localStorage.getItem(CACHE_PREFIX + key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || !parsed.payload || (Date.now() - Number(parsed.ts || 0)) > CACHE_TTL_MS) {
+    if (!parsed || !parsed.payload || Date.now() - Number(parsed.ts || 0) > CACHE_TTL_MS) {
       return null;
     }
     return parsed.payload;
@@ -86,10 +103,10 @@ const WORKSPACE_TABS = [
 export default function App() {
   const [darkMode, setDarkMode] = useState(() => {
     try {
-      const saved = localStorage.getItem('ge_dashboard_theme');
-      return saved ? saved === 'dark' : true;
+      const saved = localStorage.getItem('ge_dashboard_theme_v2');
+      return saved ? saved === 'dark' : false; // Default: Google ultra-clear Light Mode
     } catch {
-      return true;
+      return false;
     }
   });
   const [activeTab, setActiveTab] = useState('overview');
@@ -126,7 +143,7 @@ export default function App() {
       root.classList.remove('dark');
     }
     try {
-      localStorage.setItem('ge_dashboard_theme', darkMode ? 'dark' : 'light');
+      localStorage.setItem('ge_dashboard_theme_v2', darkMode ? 'dark' : 'light');
     } catch {
       // ignore
     }
@@ -261,40 +278,42 @@ export default function App() {
     Number(data?.kpis?.total_requests || 0) > 0;
 
   return (
-    <div className="min-h-screen overflow-x-clip bg-zinc-50 dark:bg-[#09090b] text-zinc-950 dark:text-zinc-50 transition-colors">
-      {/* Top Sticky Command Bar */}
-      <header className="sticky top-0 z-30 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-[#09090b]/95 backdrop-blur-md">
-        <div className="max-w-[1600px] mx-auto px-3 sm:px-6 py-3 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 sm:gap-3">
-          {/* Row 1: Brand + Primary Action Buttons on Mobile */}
+    <div className="min-h-screen overflow-x-clip bg-[#F8FAFD] dark:bg-[#131314] text-[#1F1F1F] dark:text-[#E3E3E3] transition-colors">
+      {/* Top Sticky Google Cloud / Gemini Command Bar */}
+      <header className="sticky top-0 z-30 border-b border-[#DDE3EA] dark:border-[#333537] bg-white/95 dark:bg-[#1B1C1D]/95 backdrop-blur-md">
+        <div className="h-[3px] w-full gemini-accent-bar" />
+        <div className="max-w-[1520px] mx-auto px-3 sm:px-6 py-3 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 sm:gap-3">
+          {/* Brand */}
           <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-              <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-sm shrink-0">
-                <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-2xl bg-[#EEF3FD] dark:bg-[#282A2C] border border-[#D3E3FD] dark:border-[#3C4043] flex items-center justify-center shrink-0">
+                <GeminiSparkleLogo className="w-5 h-5 sm:w-6 sm:h-6" />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h1 className="text-sm sm:text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-50 truncate">
-                    Gemini Enterprise Monitor
+                  <h1 className="text-[15px] sm:text-[18px] tracking-tight text-[#1F1F1F] dark:text-[#E3E3E3] truncate">
+                    <span className="font-bold">Gemini Enterprise</span>{' '}
+                    <span className="font-medium text-[#5F6368] dark:text-[#9AA0A6]">Monitor</span>
                   </h1>
                   {meta.org_domain && (
-                    <span className="hidden md:inline-flex rounded-full bg-zinc-100 dark:bg-zinc-800 px-2.5 py-0.5 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 shrink-0">
+                    <span className="hidden md:inline-flex items-center rounded-full bg-[#F0F4F9] dark:bg-[#282A2C] border border-[#DDE3EA] dark:border-[#3C4043] px-2.5 py-0.5 text-[11px] font-mono text-[#444746] dark:text-[#C4C7C5] shrink-0">
                       {meta.org_domain}
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                <p className="text-[11px] text-[#5F6368] dark:text-[#9AA0A6] truncate">
                   Org Token Pools, Per-User Usage, Seat Licenses & FinOps
                 </p>
               </div>
             </div>
 
-            {/* Mobile-only quick actions (Sync + Theme) */}
+            {/* Mobile-only quick actions */}
             <div className="flex xl:hidden items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 disabled={syncing || (loading && !data)}
                 onClick={handleSyncData}
-                className="inline-flex items-center gap-1.5 min-h-[34px] rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white px-2.5 py-1.5 text-xs font-semibold transition-colors shadow-sm"
+                className="inline-flex items-center gap-1.5 min-h-[36px] rounded-full bg-[#1A73E8] hover:bg-[#1765CC] disabled:opacity-60 disabled:cursor-not-allowed text-white px-3.5 py-1.5 text-xs font-semibold transition-colors shadow-xs"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                 <span className="hidden sm:inline">{syncing ? 'Syncing...' : 'Sync Data'}</span>
@@ -303,26 +322,26 @@ export default function App() {
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
                 aria-label="Toggle color theme"
-                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0c0c0f] p-1.5 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full border border-[#DDE3EA] dark:border-[#3C4043] bg-white dark:bg-[#282A2C] text-[#444746] dark:text-[#C4C7C5] hover:bg-[#F0F4F9] dark:hover:bg-[#333537] transition-colors"
               >
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
             </div>
           </div>
 
-          {/* Row 2 (Mobile) / Right Side (Desktop): Filters + Status + Desktop Actions */}
+          {/* Controls */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Date Range Segmented Control */}
-            <div className="inline-flex rounded-lg bg-zinc-100 dark:bg-[#0c0c0f] border border-zinc-200 dark:border-zinc-800 p-0.5">
+            {/* Material 3 Segmented Date Control */}
+            <div className="inline-flex rounded-full bg-[#F0F4F9] dark:bg-[#282A2C] border border-[#DDE3EA] dark:border-[#3C4043] p-0.5">
               {DATE_RANGES.map((r) => (
                 <button
                   key={r.value}
                   type="button"
                   onClick={() => setDays(r.value)}
-                  className={`rounded-md px-2 sm:px-2.5 py-1 text-xs font-mono font-semibold transition-colors ${
+                  className={`rounded-full px-2.5 sm:px-3 py-1 text-xs font-mono font-semibold transition-all ${
                     days === r.value
-                      ? 'bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                      : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      ? 'bg-[#D3E3FD] text-[#041E49] dark:bg-[#004A77] dark:text-[#C2E7FF] shadow-2xs'
+                      : 'text-[#444746] dark:text-[#C4C7C5] hover:text-[#1F1F1F] dark:hover:text-white'
                   }`}
                 >
                   {r.label}
@@ -330,7 +349,6 @@ export default function App() {
               ))}
             </div>
 
-            {/* Project & Region Dropdowns */}
             <FilterDropdown
               label="Projects"
               value={project}
@@ -350,17 +368,17 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSinkModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 min-h-[34px] rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 min-h-[36px] rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                 loading && !data
-                  ? 'border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 text-zinc-500'
+                  ? 'border-[#DDE3EA] dark:border-[#3C4043] bg-[#F0F4F9] dark:bg-[#282A2C] text-[#5F6368]'
                   : hasTelemetry
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/40'
-                  : 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300'
+                  ? 'border-[#CEEAD6] bg-[#E6F4EA] text-[#137333] dark:border-[#1E4620] dark:bg-[#0D2818] dark:text-[#81C995] hover:bg-[#D7EEDB] dark:hover:bg-[#133822]'
+                  : 'border-[#FEEFC3] bg-[#FEF7E0] text-[#B06000] dark:border-[#5C4408] dark:bg-[#2B220B] dark:text-[#FDD663]'
               }`}
             >
               <Radio className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden sm:inline">
-                {loading && !data ? 'Connecting...' : hasTelemetry ? 'Telemetry Connected' : 'Setup Sink'}
+                {loading && !data ? 'Connecting...' : hasTelemetry ? 'Telemetry Live' : 'Setup Sink'}
               </span>
             </button>
 
@@ -370,7 +388,7 @@ export default function App() {
                 type="button"
                 disabled={syncing || (loading && !data)}
                 onClick={handleSyncData}
-                className="inline-flex items-center gap-1.5 min-h-[34px] rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white px-3 py-1.5 text-xs font-semibold transition-colors shadow-sm"
+                className="inline-flex items-center gap-1.5 min-h-[36px] rounded-full bg-[#1A73E8] hover:bg-[#1765CC] dark:bg-[#8AB4F8] dark:hover:bg-[#AECBFA] disabled:opacity-60 disabled:cursor-not-allowed text-white dark:text-[#041E49] px-4 py-1.5 text-xs font-semibold transition-colors shadow-xs"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                 <span>{syncing ? 'Syncing...' : 'Sync Data'}</span>
@@ -380,7 +398,7 @@ export default function App() {
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
                 aria-label="Toggle color theme"
-                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0c0c0f] p-1.5 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full border border-[#DDE3EA] dark:border-[#3C4043] bg-white dark:bg-[#282A2C] text-[#444746] dark:text-[#C4C7C5] hover:bg-[#F0F4F9] dark:hover:bg-[#333537] transition-colors"
               >
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
@@ -388,8 +406,8 @@ export default function App() {
           </div>
         </div>
 
-        {/* Underline Workspace Tabs */}
-        <div className="max-w-[1600px] mx-auto px-3 sm:px-6 flex items-center justify-between gap-4 overflow-x-auto border-t border-zinc-100 dark:border-zinc-900">
+        {/* Material 3 Primary Navigation Tabs */}
+        <div className="max-w-[1520px] mx-auto px-3 sm:px-6 flex items-center justify-between gap-4 overflow-x-auto border-t border-[#EEF3F8] dark:border-[#282A2C]">
           <nav className="flex items-center gap-1">
             {WORKSPACE_TABS.map((t) => {
               const Icon = t.icon;
@@ -399,29 +417,32 @@ export default function App() {
                   key={t.id}
                   type="button"
                   onClick={() => setActiveTab(t.id)}
-                  className={`inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-2.5 text-xs font-semibold whitespace-nowrap border-b-2 transition-colors ${
+                  className={`relative inline-flex items-center gap-2 px-3 sm:px-4 py-3 text-xs font-semibold whitespace-nowrap transition-colors ${
                     active
-                      ? 'border-blue-500 text-blue-600 dark:text-blue-400'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 hover:border-zinc-300 dark:hover:border-zinc-700'
+                      ? 'text-[#1A73E8] dark:text-[#8AB4F8]'
+                      : 'text-[#5F6368] dark:text-[#9AA0A6] hover:text-[#1F1F1F] dark:hover:text-[#E3E3E3] hover:bg-[#F0F4F9]/70 dark:hover:bg-[#282A2C]/60 rounded-t-lg'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span className="sm:hidden">{t.shortLabel}</span>
                   <span className="hidden sm:inline">{t.label}</span>
+                  {active && (
+                    <span className="absolute bottom-0 left-3 right-3 h-[3px] rounded-t-full bg-[#1A73E8] dark:bg-[#8AB4F8]" />
+                  )}
                 </button>
               );
             })}
           </nav>
 
-          <div className="hidden lg:flex items-center gap-2 shrink-0">
+          <div className="hidden lg:flex items-center gap-2.5 shrink-0">
             {loading && data && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-mono text-blue-500">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F0FE] dark:bg-[#1A2F4B] px-2.5 py-0.5 text-[11px] font-mono text-[#1A73E8] dark:text-[#8AB4F8]">
                 <Loader2 className="w-3 h-3 animate-spin" />
                 Refreshing
               </span>
             )}
             {lastSyncedAt && (
-              <span className="text-[11px] font-mono text-zinc-400">
+              <span className="text-[11px] font-mono text-[#5F6368] dark:text-[#9AA0A6]">
                 Updated {formatClockTime(lastSyncedAt)}
               </span>
             )}
@@ -429,43 +450,40 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="max-w-[1600px] mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-5 sm:space-y-6">
-        {/* Sync Toast */}
+      {/* Main Content Canvas */}
+      <main className="max-w-[1520px] mx-auto px-3 sm:px-6 py-5 sm:py-6 space-y-5 sm:space-y-6">
         {syncToast && (
-          <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+          <div className="rounded-2xl border border-[#CEEAD6] dark:border-[#1E4620] bg-[#E6F4EA] dark:bg-[#0D2818] px-4 py-3 text-xs font-medium text-[#137333] dark:text-[#81C995] flex items-center gap-2.5 shadow-2xs">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{syncToast}</span>
           </div>
         )}
 
-        {/* Error Alert */}
         {error && (
-          <div className="rounded-xl border border-rose-200 dark:border-rose-800/50 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 text-xs text-rose-800 dark:text-rose-300 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="rounded-2xl border border-[#FAD2CF] dark:border-[#5C1E1B] bg-[#FCE8E6] dark:bg-[#2E1413] px-4 py-3 text-xs text-[#A50E0E] dark:text-[#F28B82] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
               <AlertCircle className="w-4 h-4 shrink-0" />
-              <span className="break-words">{error}</span>
+              <span className="break-words font-medium">{error}</span>
             </div>
             <button
               type="button"
               onClick={fetchDashboard}
-              className="rounded-md bg-rose-600 text-white px-3 py-1.5 text-xs font-medium hover:bg-rose-700 shrink-0"
+              className="rounded-full bg-[#D93025] text-white px-3.5 py-1.5 text-xs font-semibold hover:bg-[#B31412] shrink-0"
             >
               Retry
             </button>
           </div>
         )}
 
-        {/* Active Cross-Filter Chips */}
         {activeChips.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-zinc-500">Filters:</span>
+            <span className="text-xs font-medium text-[#5F6368] dark:text-[#9AA0A6]">Active filters:</span>
             {activeChips.map((c) => (
               <button
                 key={c.dim}
                 type="button"
                 onClick={() => handleCrossFilter(c.dim, 'ALL')}
-                className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 px-2.5 py-1 text-xs font-mono text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40 max-w-full"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F0FE] dark:bg-[#1A2F4B] border border-[#D2E3FC] dark:border-[#2C4C76] px-3 py-1 text-xs font-mono font-medium text-[#1967D2] dark:text-[#8AB4F8] hover:bg-[#D2E3FC] dark:hover:bg-[#233E63] max-w-full transition-colors"
               >
                 <span className="truncate max-w-[180px]">{c.label}</span>
                 <X className="w-3 h-3 shrink-0" />
@@ -474,26 +492,25 @@ export default function App() {
             <button
               type="button"
               onClick={clearAllFilters}
-              className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 px-2 py-1"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#5F6368] hover:text-[#1F1F1F] dark:text-[#9AA0A6] dark:hover:text-white px-2.5 py-1 rounded-full hover:bg-[#E8EAED] dark:hover:bg-[#282A2C] transition-colors"
             >
               <RotateCcw className="w-3 h-3" /> Reset
             </button>
           </div>
         )}
 
-        {/* Skeleton Loader with clear status */}
         {loading && !data ? (
           <div className="space-y-4">
-            <div className="rounded-xl border border-blue-200/80 dark:border-blue-900/50 bg-blue-50/70 dark:bg-blue-950/20 px-4 py-3 text-xs text-blue-800 dark:text-blue-300 flex items-center gap-2.5">
+            <div className="rounded-2xl border border-[#D2E3FC] dark:border-[#2C4C76] bg-[#E8F0FE] dark:bg-[#1A2F4B]/60 px-4 py-3 text-xs font-medium text-[#1967D2] dark:text-[#8AB4F8] flex items-center gap-2.5">
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
               <span>Loading Gemini Enterprise telemetry, org token pools, seat licenses & billing...</span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
               {[0, 1, 2, 3].map((i) => (
-                <div key={i} className="h-36 rounded-xl animate-pulse bg-zinc-200 dark:bg-zinc-800/70" />
+                <div key={i} className="h-36 rounded-2xl animate-pulse bg-[#E8EEF5] dark:bg-[#282A2C]" />
               ))}
             </div>
-            <div className="h-72 rounded-xl animate-pulse bg-zinc-200 dark:bg-zinc-800/70" />
+            <div className="h-72 rounded-2xl animate-pulse bg-[#E8EEF5] dark:bg-[#282A2C]" />
           </div>
         ) : (
           <>
@@ -546,7 +563,6 @@ export default function App() {
         )}
       </main>
 
-      {/* Slide-out User Investigation Drawer */}
       <UserDrawer
         email={selectedUserEmail}
         summary={selectedUserSummary}
@@ -557,7 +573,6 @@ export default function App() {
         onClose={() => setSelectedUserEmail(null)}
       />
 
-      {/* Live Telemetry & Sink Modal */}
       <SinkSetupModal
         open={sinkModalOpen}
         onClose={() => setSinkModalOpen(false)}

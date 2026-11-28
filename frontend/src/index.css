@@ -2,7 +2,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "DM Sans", Inter, system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Google Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -14,6 +14,13 @@
 
   body {
     font-family: var(--font-sans);
+    background-color: #F8FAFD;
+    color: #1F1F1F;
+  }
+
+  .dark body {
+    background-color: #131314;
+    color: #E3E3E3;
   }
 
   button:not(:disabled) {
@@ -24,6 +31,39 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Google Material 3 Elevated Surface Card */
+.g-card {
+  background-color: #FFFFFF;
+  border: 1px solid #DDE3EA;
+  border-radius: 1rem;
+  box-shadow: 0 1px 2px rgba(60, 64, 67, 0.06), 0 1px 3px 1px rgba(60, 64, 67, 0.03);
+}
+
+.dark .g-card {
+  background-color: #1E1F20;
+  border-color: #333537;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
+}
+
+.g-card-interactive {
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.g-card-interactive:hover {
+  border-color: #A8C7FA;
+  box-shadow: 0 2px 6px rgba(26, 115, 232, 0.10), 0 1px 3px rgba(60, 64, 67, 0.06);
+  transform: translateY(-1px);
+}
+
+.dark .g-card-interactive:hover {
+  border-color: #5E97F6;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.gemini-accent-bar {
+  background: linear-gradient(90deg, #4285F4 0%, #9B72CB 45%, #D96570 72%, #34A853 100%);
 }
 
 .tabular-nums {
@@ -38,9 +78,9 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(113, 113, 122, 0.35);
+  background: rgba(95, 99, 104, 0.30);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(113, 113, 122, 0.55);
+  background: rgba(95, 99, 104, 0.55);
 }
