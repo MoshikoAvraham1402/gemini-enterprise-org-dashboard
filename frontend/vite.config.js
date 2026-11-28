@@ -1,10 +1,11 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   build: {
-    chunkSizeWarningLimit: 1100,
+    chunkSizeWarningLimit: 700,
     rollupOptions: {
       output: {
         manualChunks: {
@@ -14,7 +15,6 @@ export default defineConfig({
             'echarts/charts',
             'echarts/components',
             'echarts/renderers',
-            'echarts-for-react/lib/core',
           ],
         },
       },

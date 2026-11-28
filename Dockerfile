@@ -1,13 +1,13 @@
-# Build Stage: React + Vite SPA
-FROM node:22-slim AS frontend-builder
+# Build Stage: React 19 + Vite 7 + Tailwind CSS v4 SPA
+FROM node:24-slim AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package.json ./
 RUN npm install --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-# Hardened Runtime Stage: Non-root FastAPI + Uvicorn with read-only app tree
-FROM python:3.11-slim
+# Hardened Runtime Stage: Non-root Python 3.13 FastAPI + Uvicorn with read-only app tree
+FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080

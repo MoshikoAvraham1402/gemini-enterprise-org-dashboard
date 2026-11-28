@@ -155,7 +155,7 @@ gcloud beta iap web add-iam-policy-binding \
 2. **Bootstraps BigQuery** (`gemini_enterprise_raw_logs`, `gemini_enterprise_monitoring`, partitioned/clustered `ge_historical_events`, `ge_org_snapshot`, seeded `model_pricing_rates`, and the deduplicated analytical view `v_ge_events`).
 3. **Provisions the Cloud Logging Sink** (`gemini-enterprise-org-bq-sink`) at Organization, Folder, or Project scope with automatic dataset `WRITER` binding.
 4. **Backfills the last 30 days** of Gemini Enterprise Cloud Logging metadata (`gemini_enterprise_user_activity`, `gen_ai.client.inference.operation.details`, `connector_activity`) so the dashboard has data immediately on first open.
-5. **Builds & deploys the hardened Cloud Run service** (`Dockerfile` multi-stage Node 22 + Python 3.11 slim, non-root UID `10001`, read-only `/app`).
+5. **Builds & deploys the hardened Cloud Run service** (`Dockerfile` multi-stage Node 24 + Python 3.13 slim, React 19 + Vite 7 + Tailwind CSS v4, non-root UID `10001`, read-only `/app`).
 6. **Applies strict least-privilege IAM** — creates dedicated runtime Service Account `ge-dashboard-sa@<PROJECT>.iam.gserviceaccount.com` with custom strictly read-only Discovery Engine role (`geDashboardReadOnly`, 6 read-only permissions, zero write/admin rights) and dataset/table-scoped BigQuery IAM.
 
 ---

@@ -1,3 +1,8 @@
+[project]
+name = "gemini-enterprise-org-dashboard"
+version = "1.1.0"
+requires-python = ">=3.11"
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
