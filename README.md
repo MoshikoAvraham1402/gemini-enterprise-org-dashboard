@@ -9,6 +9,9 @@
 
 A turnkey, enterprise-hardened observability and FinOps dashboard for **Google Gemini Enterprise** (`discoveryengine.googleapis.com`). Monitor **organization-level token/WTU pools remaining**, **per-user usage & single-user weekly caps**, **licensed vs. inactive seats**, **active apps & models**, and **actual Google Cloud Billing invoices** across your entire Google Cloud Organization — deployed 100% inside **your own GCP tenant** in under 5 minutes.
 
+![Executive Overview Preview](docs/images/preview-overview.png)
+*Executive Overview — shown with synthetic `acme.example` demo data.*
+
 ---
 
 ## Why This Dashboard?
@@ -66,6 +69,20 @@ flowchart LR
 | **4. FinOps & Cloud Billing** | Actual GCP **Net Invoice Spend**, **Gross vs. Credits**, **Seat Subscriptions vs. Data Index vs. Overages**, **Prompt Cache Savings**, daily invoice trend chart, and searchable **Live Cloud Billing SKU Ledger**. |
 
 Also included: **Light & Dark mode**, full **mobile & tablet responsiveness**, global **Date Range (`7D/14D/30D/90D`) / Project / Region** filters, instant **stale-while-revalidate** client hydration, and an on-demand **Sync Data** button.
+
+### Workspace Previews *(Shown with synthetic `acme.example` demo data)*
+
+| Org Quotas & Token Pools | FinOps & Live Cloud Billing |
+| :---: | :---: |
+| ![Org Quotas & Token Pools](docs/images/preview-quotas.png) | ![FinOps & Cloud Billing](docs/images/preview-finops.png) |
+
+<details>
+<summary><strong>Click to expand: Per-User Investigation Drawer (7-Day WTU Cap, Daily Tokens &amp; Assigned Licenses)</strong></summary>
+<br/>
+
+![User Investigation Drawer](docs/images/preview-users-drawer.png)
+
+</details>
 
 ---
 
