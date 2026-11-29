@@ -177,23 +177,66 @@ def grant_bq_access(
     raw_dataset: str,
     monitoring_dataset: str,
     billing_table: str,
+    bq_client: bigquery.Client | None = None,
 ) -> None:
-    print("==> [2/3] Applying dataset- and table-scoped BigQuery IAM...")
-    creds, _ = get_gcp_credentials(scopes=["https://www.googleapis.com/auth/cloud-platform"])
-    bq = bigquery.Client(project=project_id, credentials=creds)
+    print("==> [2/3] Applying Authorized View isolation & dataset/table-scoped BigQuery IAM...")
+    if bq_client is None:
+        creds, _ = get_gcp_credentials(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        bq = bigquery.Client(project=project_id, credentials=creds)
+    else:
+        bq = bq_client
 
-    for ds_fqn in (f"{project_id}.{raw_dataset}", f"{project_id}.{monitoring_dataset}"):
-        try:
-            ds = bq.get_dataset(ds_fqn)
-            entries = list(ds.access_entries)
-            reader = bigquery.AccessEntry("READER", "userByEmail", sa_email)
-            if reader not in entries:
-                entries.append(reader)
-                ds.access_entries = entries
-                bq.update_dataset(ds, ["access_entries"])
-                print(f"    Granted READER on {ds_fqn}.")
-        except NotFound:
-            pass
+    # 1. Raw sink dataset: register v_ge_events as an Authorized View and REVOKE direct SA access
+    # so the Cloud Run service account can never query raw prompts/replies directly.
+    raw_fqn = f"{project_id}.{raw_dataset}"
+    view_ref = {
+        "projectId": project_id,
+        "datasetId": monitoring_dataset,
+        "tableId": "v_ge_events",
+    }
+    try:
+        raw_ds = bq.get_dataset(raw_fqn)
+        entries = list(raw_ds.access_entries)
+        changed = False
+        if not any(e.entity_type == "view" and e.entity_id == view_ref for e in entries):
+            entries.append(bigquery.AccessEntry(role=None, entity_type="view", entity_id=view_ref))
+            changed = True
+        sa_lower = sa_email.lower()
+        filtered_entries = [
+            e for e in entries
+            if not (
+                e.entity_type == "userByEmail"
+                and isinstance(e.entity_id, str)
+                and e.entity_id.lower() == sa_lower
+            )
+        ]
+        revoked_raw = len(filtered_entries) != len(entries)
+        if revoked_raw:
+            entries = filtered_entries
+            changed = True
+        if changed:
+            raw_ds.access_entries = entries
+            bq.update_dataset(raw_ds, ["access_entries"])
+        if revoked_raw:
+            print(f"    Revoked direct SA access on {raw_fqn} and enforced Authorized View {monitoring_dataset}.v_ge_events.")
+        else:
+            print(f"    Verified Authorized View isolation on {raw_fqn} (zero direct SA access).")
+    except NotFound:
+        pass
+
+    # 2. Curated monitoring dataset: grant READER to runtime SA
+    mon_fqn = f"{project_id}.{monitoring_dataset}"
+    try:
+        ds = bq.get_dataset(mon_fqn)
+        entries = list(ds.access_entries)
+        reader = bigquery.AccessEntry("READER", "userByEmail", sa_email)
+        if reader not in entries:
+            entries.append(reader)
+            ds.access_entries = entries
+            bq.update_dataset(ds, ["access_entries"])
+            print(f"    Granted READER on {mon_fqn}.")
+    except NotFound:
+        pass
 
     for tbl_name in ("ge_historical_events", "ge_org_snapshot"):
         tbl_fqn = f"{project_id}.{monitoring_dataset}.{tbl_name}"

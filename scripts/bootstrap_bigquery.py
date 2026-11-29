@@ -531,6 +531,44 @@ def deploy_analytical_views(bq: bigquery.Client, project_id: str, monitoring_ds:
     print(f"    Deployed analytical view {view_fqn} ({mode}).")
 
 
+def authorize_view_on_raw_dataset(
+    bq: bigquery.Client,
+    project_id: str,
+    monitoring_ds: str,
+    raw_ds: str,
+    view_name: str = "v_ge_events",
+) -> None:
+    """Register v_ge_events as a BigQuery Authorized View on the raw sink dataset.
+
+    Allows the runtime service account to query curated metadata via v_ge_events
+    without holding direct READER access on raw Cloud Logging tables.
+    """
+    _validate_ident("project", project_id)
+    _validate_ident("monitoring_dataset", monitoring_ds)
+    _validate_ident("raw_dataset", raw_ds)
+    _validate_ident("view_name", view_name)
+
+    raw_fqn = f"{project_id}.{raw_ds}"
+    view_ref = {
+        "projectId": project_id,
+        "datasetId": monitoring_ds,
+        "tableId": view_name,
+    }
+    raw_ds_obj = bq.get_dataset(raw_fqn)
+    entries = list(raw_ds_obj.access_entries)
+    already = any(
+        e.entity_type == "view" and e.entity_id == view_ref
+        for e in entries
+    )
+    if not already:
+        entries.append(bigquery.AccessEntry(role=None, entity_type="view", entity_id=view_ref))
+        raw_ds_obj.access_entries = entries
+        bq.update_dataset(raw_ds_obj, ["access_entries"])
+        print(f"    Authorized view {project_id}.{monitoring_ds}.{view_name} on raw dataset {raw_fqn}.")
+    else:
+        print(f"    Authorized view {project_id}.{monitoring_ds}.{view_name} already registered on {raw_fqn}.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bootstrap BigQuery foundation for Gemini Enterprise Dashboard.")
     parser.add_argument("--project", required=True)
@@ -566,6 +604,7 @@ def main() -> None:
     ensure_snapshot_table(bq, args.project, args.monitoring_dataset)
     seed_pricing_rates(bq, args.project, args.monitoring_dataset)
     deploy_analytical_views(bq, args.project, args.monitoring_dataset, args.raw_dataset)
+    authorize_view_on_raw_dataset(bq, args.project, args.monitoring_dataset, args.raw_dataset)
     print("BigQuery foundation ready.")
 
 

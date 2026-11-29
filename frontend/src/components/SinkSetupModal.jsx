@@ -95,10 +95,14 @@ export default function SinkSetupModal({ open, onClose, meta }) {
             Live Sink Activity
           </div>
           <p className="mt-1.5 font-mono text-xl font-bold text-[#1F1F1F] dark:text-[#E3E3E3]">
-            {formatNumber(sink.live_activity_rows || 0)}
+            {sink.raw_dataset_isolated ? 'Isolated' : formatNumber(sink.live_activity_rows || 0)}
           </p>
           <p className="text-[11px] text-[#5F6368] dark:text-[#9AA0A6]">
-            {sink.live_activity_exists ? 'Streaming table active' : 'Awaiting next turn'}
+            {sink.raw_dataset_isolated
+              ? 'Authorized View only (zero direct raw read)'
+              : sink.live_activity_exists
+              ? 'Streaming table active'
+              : 'Awaiting next turn'}
           </p>
         </div>
 
@@ -108,10 +112,10 @@ export default function SinkSetupModal({ open, onClose, meta }) {
             Privacy Boundary
           </div>
           <p className="mt-1.5 text-xs font-bold text-[#137333] dark:text-[#81C995]">
-            Metadata-Only Curated View
+            Authorized View Isolated
           </p>
           <p className="text-[11px] text-[#5F6368] dark:text-[#9AA0A6]">
-            Curated tables & APIs exclude prompts/replies. Restrict IAM & retention on the raw sink dataset.
+            Runtime SA reads metadata-only v_ge_events with zero direct access to raw logs.
           </p>
         </div>
       </div>

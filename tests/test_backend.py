@@ -527,3 +527,78 @@ def test_bootstrap_bigquery_parameterized_pricing_and_live_view_sql():
     assert "jsonPayload.gen_ai_usage_input_tokens" in view_sql
     assert "trace_attr AS" in view_sql
 
+
+def test_authorized_view_isolation_and_raw_reader_revocation(monkeypatch):
+    from google.api_core.exceptions import Forbidden
+    from google.cloud import bigquery
+    import scripts.bootstrap_bigquery as bq_boot
+    import scripts.harden_cloud_run_security as harden
+
+    sa_email = "ge-dashboard-sa@acme-host.iam.gserviceaccount.com"
+    raw_ds = bigquery.Dataset("acme-host.gemini_enterprise_raw_logs")
+    raw_ds.access_entries = [
+        bigquery.AccessEntry("READER", "userByEmail", sa_email),
+        bigquery.AccessEntry("WRITER", "userByEmail", "sink-writer@gcp-sa-logging.iam.gserviceaccount.com"),
+    ]
+    mon_ds = bigquery.Dataset("acme-host.gemini_enterprise_monitoring")
+    mon_ds.access_entries = []
+
+    mock_bq = MagicMock()
+
+    def _get_dataset(fqn):
+        if fqn.endswith("gemini_enterprise_raw_logs"):
+            return raw_ds
+        return mon_ds
+
+    mock_bq.get_dataset.side_effect = _get_dataset
+    mock_policy = MagicMock()
+    mock_policy.version = 3
+    mock_policy.bindings = []
+    mock_bq.get_iam_policy.return_value = mock_policy
+
+    # 1. bootstrap_bigquery registers v_ge_events as Authorized View
+    bq_boot.authorize_view_on_raw_dataset(mock_bq, "acme-host", "gemini_enterprise_monitoring", "gemini_enterprise_raw_logs")
+    view_ref = {"projectId": "acme-host", "datasetId": "gemini_enterprise_monitoring", "tableId": "v_ge_events"}
+    assert any(e.entity_type == "view" and e.entity_id == view_ref for e in raw_ds.access_entries)
+
+    # 2. harden_cloud_run_security revokes direct SA READER on raw dataset while keeping Authorized View & monitoring READER
+    harden.grant_bq_access(
+        project_id="acme-host",
+        sa_email=sa_email,
+        raw_dataset="gemini_enterprise_raw_logs",
+        monitoring_dataset="gemini_enterprise_monitoring",
+        billing_table="",
+        bq_client=mock_bq,
+    )
+    assert any(e.entity_type == "view" and e.entity_id == view_ref for e in raw_ds.access_entries)
+    assert not any(
+        e.entity_type == "userByEmail" and isinstance(e.entity_id, str) and e.entity_id.lower() == sa_email
+        for e in raw_ds.access_entries
+    )
+    assert any(
+        e.entity_type == "userByEmail" and e.entity_id == "sink-writer@gcp-sa-logging.iam.gserviceaccount.com"
+        for e in raw_ds.access_entries
+    )
+    assert bigquery.AccessEntry("READER", "userByEmail", sa_email) in mon_ds.access_entries
+
+    # 3. _get_sink_status reports raw_dataset_isolated=True when raw tables return Forbidden
+    sink_bq = MagicMock()
+    sink_bq.project = "acme-host"
+
+    def _get_table(fqn):
+        if "gemini_enterprise_raw_logs" in fqn:
+            raise Forbidden("Direct raw dataset access denied by Authorized View policy")
+        t = MagicMock()
+        t.num_rows = 42
+        t.streaming_buffer = None
+        return t
+
+    sink_bq.get_table.side_effect = _get_table
+    monkeypatch.setattr(main_mod, "_get_bq", lambda: sink_bq)
+    monkeypatch.setattr(main_mod, "GCP_PROJECT_ID", "acme-host")
+    st = main_mod._get_sink_status()
+    assert st["raw_dataset_isolated"] is True
+    assert st["hist_exists"] is True
+    assert st["hist_rows"] == 42
+
+

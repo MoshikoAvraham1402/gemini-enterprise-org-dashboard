@@ -22,6 +22,7 @@ import requests as http_requests
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from google.api_core.exceptions import Forbidden
 from google.auth import jwt as gauth_jwt
 from google.cloud import bigquery
 
@@ -519,21 +520,25 @@ def _get_sink_status() -> dict[str, Any]:
         "live_inference_rows": 0,
         "hist_exists": False,
         "hist_rows": 0,
+        "raw_dataset_isolated": False,
         "live_activity_fqn": f"{proj}.{RAW_LOGS_DATASET}.discoveryengine_googleapis_com_gemini_enterprise_user_activity",
         "live_inference_fqn": f"{proj}.{RAW_LOGS_DATASET}.discoveryengine_googleapis_com_gen_ai_client_inference_operation_details",
         "hist_fqn": f"{proj}.{MONITORING_DATASET}.ge_historical_events",
     }
     checks = [
-        (status["live_activity_fqn"], "live_activity_exists", "live_activity_rows"),
-        (status["live_inference_fqn"], "live_inference_exists", "live_inference_rows"),
-        (status["hist_fqn"], "hist_exists", "hist_rows"),
+        (status["live_activity_fqn"], "live_activity_exists", "live_activity_rows", True),
+        (status["live_inference_fqn"], "live_inference_exists", "live_inference_rows", True),
+        (status["hist_fqn"], "hist_exists", "hist_rows", False),
     ]
-    for fqn, k_exists, k_rows in checks:
+    for fqn, k_exists, k_rows, is_raw in checks:
         try:
             t = bq.get_table(fqn)
             status[k_exists] = True
             buf_rows = int(getattr(t.streaming_buffer, "estimated_rows", 0) or 0) if t.streaming_buffer else 0
             status[k_rows] = max(int(t.num_rows or 0), buf_rows)
+        except Forbidden:
+            if is_raw:
+                status["raw_dataset_isolated"] = True
         except Exception:
             pass
     return status
