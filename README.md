@@ -1,5 +1,6 @@
 # Gemini Enterprise Organization Usage, Token Pools & FinOps Dashboard
 
+[![CI](https://github.com/MoshikoAvraham1402/gemini-enterprise-org-dashboard/actions/workflows/ci.yml/badge.svg)](https://github.com/MoshikoAvraham1402/gemini-enterprise-org-dashboard/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Platform: Google Cloud Run](https://img.shields.io/badge/Google%20Cloud-Cloud%20Run%20%2B%20BigQuery-4285F4?logo=googlecloud&logoColor=white)](https://cloud.google.com/run)
 [![Security: Zero-Trust IAP Ready](https://img.shields.io/badge/Security-IAP%20Zero--Trust%20%7C%20Least--Privilege-10B981)](docs/ARCHITECTURE_AND_SECURITY.md)
@@ -50,7 +51,7 @@ flowchart LR
 
   P1 & P2 & PN --> Sink
   Sink -->|"Streaming Export"| BQRaw
-  BQRaw -->|"Deduplicated Metadata View"| BQMon
+  BQRaw -->|"Authorized View (Metadata Only)"| BQMon
   SU -.->|"Live Read-Only Quotas & Seats"| CR
   BQMon -->|"1 Consolidated Parameterized SQL"| CR
   Billing -.->|"1 Cached FinOps Scan"| CR
@@ -152,7 +153,7 @@ gcloud beta iap web add-iam-policy-binding \
 ## What `./install.sh` Automates
 
 1. **Enables required GCP APIs** (`run`, `cloudbuild`, `artifactregistry`, `bigquery`, `logging`, `monitoring`, `cloudresourcemanager`, `iam`, `iap`, `serviceusage`, `discoveryengine`).
-2. **Bootstraps BigQuery** (`gemini_enterprise_raw_logs`, `gemini_enterprise_monitoring`, partitioned/clustered `ge_historical_events`, `ge_org_snapshot`, seeded `model_pricing_rates`, and the deduplicated analytical view `v_ge_events`).
+2. **Bootstraps BigQuery** (`gemini_enterprise_raw_logs` with 30-day default partition retention, `gemini_enterprise_monitoring`, partitioned/clustered `ge_historical_events`, 7-day partitioned `ge_org_snapshot`, parameterized `model_pricing_rates`, and `v_ge_events` registered as an **Authorized View**).
 3. **Provisions the Cloud Logging Sink** (`gemini-enterprise-org-bq-sink`) at Organization, Folder, or Project scope with automatic dataset `WRITER` binding.
 4. **Backfills the last 30 days** of Gemini Enterprise Cloud Logging metadata (`gemini_enterprise_user_activity`, `gen_ai.client.inference.operation.details`, `connector_activity`) so the dashboard has data immediately on first open.
 5. **Provisions least-privilege IAM & deploys the hardened Cloud Run service** — creates dedicated runtime Service Account `ge-dashboard-sa@<PROJECT>.iam.gserviceaccount.com` with custom strictly read-only role (`geDashboardReadOnly`, 7 read-only permissions, zero write/admin rights) and dataset/table-scoped BigQuery IAM *before* deploying the Cloud Run container (`Dockerfile` multi-stage Node 24 + Python 3.13 slim, React 19 + Vite 7 + Tailwind CSS v4, non-root UID `10001`, read-only `/app`).
