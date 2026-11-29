@@ -15,13 +15,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
+from zoneinfo import ZoneInfo
 
 import google.auth.transport.requests
+import requests as http_requests
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from google.auth import jwt as gauth_jwt
 from google.cloud import bigquery
-from google.oauth2 import id_token
 
 from backend.ge_collector import (
     collect_org_quotas_and_licenses,
@@ -33,6 +35,7 @@ from backend.ge_utils import (
     compute_wtu,
     get_gcp_credentials,
     is_valid_email,
+    safe_int,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -43,10 +46,16 @@ logger = logging.getLogger("ge_dashboard")
 # ---------------------------------------------------------------------------
 GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "").strip()
 GCP_PROJECT_NUMBER = os.getenv("GCP_PROJECT_NUMBER", "").strip()
-GCP_REGION = os.getenv("GCP_REGION", "europe-west1").strip()
+GCP_REGION = os.getenv("GCP_REGION", "us-central1").strip()
 GCP_ORG_ID = os.getenv("GCP_ORG_ID", "").strip()
 GCP_ORG_DOMAIN = os.getenv("GCP_ORG_DOMAIN", "").strip().lower()
-ORG_TIMEZONE = os.getenv("ORG_TIMEZONE", "UTC").strip() or "UTC"
+_raw_tz = os.getenv("ORG_TIMEZONE", "UTC").strip() or "UTC"
+try:
+    ZoneInfo(_raw_tz)
+    ORG_TIMEZONE = _raw_tz
+except Exception:
+    logger.warning("Invalid ORG_TIMEZONE %r; falling back to 'UTC'.", _raw_tz)
+    ORG_TIMEZONE = "UTC"
 MONITORING_DATASET = os.getenv("MONITORING_DATASET", "gemini_enterprise_monitoring").strip()
 RAW_LOGS_DATASET = os.getenv("RAW_LOGS_DATASET", "gemini_enterprise_raw_logs").strip()
 LOGGING_SINK_NAME = os.getenv("LOGGING_SINK_NAME", "gemini-enterprise-org-bq-sink").strip()
@@ -54,8 +63,11 @@ BILLING_EXPORT_TABLE = os.getenv("BILLING_EXPORT_TABLE", "").strip()
 ORG_PROJECTS = [p.strip() for p in os.getenv("ORG_PROJECTS", "").split(",") if p.strip()]
 REQUIRE_IAP_AUTH = os.getenv("REQUIRE_IAP_AUTH", "false").lower() == "true"
 DASHBOARD_AUTH_TOKEN = os.getenv("DASHBOARD_AUTH_TOKEN", "").strip()
-MAX_BYTES_BILLED = int(os.getenv("MAX_BYTES_BILLED", str(150 * 1024 * 1024)))
-BILLING_MAX_BYTES_BILLED = max(MAX_BYTES_BILLED, 2 * 1024 * 1024 * 1024)
+MAX_BYTES_BILLED = max(10 * 1024 * 1024, safe_int(os.getenv("MAX_BYTES_BILLED"), 150 * 1024 * 1024))
+BILLING_MAX_BYTES_BILLED = max(
+    MAX_BYTES_BILLED,
+    safe_int(os.getenv("BILLING_MAX_BYTES_BILLED"), 2 * 1024 * 1024 * 1024),
+)
 
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,128}$")
 _SAFE_BQ_IDENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -68,8 +80,12 @@ _BLOCKED_PROBE_EXTS = (
 IS_CLOUD_RUN = bool(os.getenv("K_SERVICE"))
 SERVICE_NAME = os.getenv("K_SERVICE", os.getenv("SERVICE_NAME", "gemini-enterprise-dashboard")).strip()
 EXPLICIT_IAP_AUDIENCE = os.getenv("IAP_AUDIENCE", "").strip()
-IAP_CERTS_URL = "https://www.gstatic.com/iap/verify/public_key-jwk"
-_google_auth_req = google.auth.transport.requests.Request()
+# Google IAP PEM public keys endpoint — natively verified with google.auth.jwt + cryptography (ES256), no PyJWT required.
+IAP_CERTS_URL = "https://www.gstatic.com/iap/verify/public_key"
+IAP_CERTS_TTL_SEC = 3600.0
+_iap_http = http_requests.Session()
+_iap_certs_lock = threading.Lock()
+_iap_certs_cache: dict[str, Any] = {"ts": 0.0, "certs": {}}
 
 # Validate dataset/project identifiers at startup to prevent SQL/config injection
 for _cfg_name, _cfg_val in (
@@ -110,19 +126,43 @@ SECURITY_HEADERS = {
 # ---------------------------------------------------------------------------
 _bq_client: bigquery.Client | None = None
 _bq_lock = threading.Lock()
+_creds_cache: Any = None
+_creds_lock = threading.Lock()
 
 _dashboard_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _dashboard_cache_lock = threading.Lock()
 _dashboard_inflight: dict[str, threading.Event] = {}
 DASHBOARD_CACHE_TTL_SEC = 300.0
+DASHBOARD_CACHE_MAX_ENTRIES = 128
 
-_billing_cache: dict[int, tuple[float, dict[str, Any]]] = {}
+_billing_cache: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
 _billing_cache_lock = threading.Lock()
 BILLING_CACHE_TTL_SEC = 900.0
+BILLING_CACHE_MAX_ENTRIES = 128
 
 _user_detail_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _user_detail_cache_lock = threading.Lock()
 USER_DETAIL_CACHE_TTL_SEC = 180.0
+USER_DETAIL_CACHE_MAX_ENTRIES = 256
+
+
+def _cache_put(
+    store: dict[Any, tuple[float, dict[str, Any]]],
+    key: Any,
+    value: dict[str, Any],
+    max_entries: int,
+    ttl_sec: float,
+) -> None:
+    """Bounded TTL cache insertion that evicts expired or oldest entries to prevent memory DoS."""
+    now = time.time()
+    if len(store) >= max_entries:
+        expired = [k for k, (ts, _) in store.items() if (now - ts) >= ttl_sec]
+        for k in expired:
+            store.pop(k, None)
+        while len(store) >= max_entries:
+            oldest_key = min(store.items(), key=lambda it: it[1][0])[0]
+            store.pop(oldest_key, None)
+    store[key] = (now, value)
 
 
 def _parse_json_list(raw: Any) -> list[dict[str, Any]]:
@@ -173,10 +213,20 @@ def _get_bq() -> bigquery.Client:
 
 
 def _get_auth_headers() -> dict[str, str]:
-    creds, _ = get_gcp_credentials(scopes=["https://www.googleapis.com/auth/cloud-platform"])
-    if not creds.valid or not creds.token:
-        creds.refresh(google.auth.transport.requests.Request())
-    return {"Authorization": f"Bearer {creds.token}", "Content-Type": "application/json"}
+    global _creds_cache
+    with _creds_lock:
+        if _creds_cache is None:
+            _creds_cache, _ = get_gcp_credentials(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        if not _creds_cache.valid or not _creds_cache.token:
+            try:
+                _creds_cache.refresh(google.auth.transport.requests.Request())
+            except Exception:
+                # Re-acquire credentials if a short-lived local token cannot be refreshed
+                _creds_cache, _ = get_gcp_credentials(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+                if not _creds_cache.valid or not _creds_cache.token:
+                    _creds_cache.refresh(google.auth.transport.requests.Request())
+        token = _creds_cache.token
+    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
 
 def _load_bq_snapshot() -> tuple[dict[str, Any] | None, float]:
@@ -202,21 +252,28 @@ def _load_bq_snapshot() -> tuple[dict[str, Any] | None, float]:
 
 
 def _save_bq_snapshot(snapshot: dict[str, Any]) -> None:
-    """Persist the latest live quotas/licenses snapshot into BigQuery for subsequent cold starts."""
+    """Persist the latest live quotas/licenses snapshot into BigQuery via free batch load for subsequent cold starts."""
     try:
         bq = _get_bq()
         host_proj = GCP_PROJECT_ID or bq.project
         fqn = f"{host_proj}.{MONITORING_DATASET}.ge_org_snapshot"
         payload = json.dumps(snapshot, separators=(",", ":"))
-        bq.insert_rows_json(
-            fqn,
+        load_cfg = bigquery.LoadJobConfig(
+            write_disposition=bigquery.WriteDisposition.WRITE_APPEND,
+            source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
+            labels={"datacloud": "gemini_enterprise"},
+        )
+        load_job = bq.load_table_from_json(
             [
                 {
                     "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     "payload_json": payload,
                 }
             ],
+            fqn,
+            job_config=load_cfg,
         )
+        load_job.result(timeout=30)
     except Exception as exc:
         logger.debug("Snapshot save skipped: %s", exc)
 
@@ -225,7 +282,7 @@ def _refresh_live_meta_worker() -> dict[str, Any]:
     try:
         headers = _get_auth_headers()
         projects = discover_accessible_projects(headers, ORG_PROJECTS, GCP_PROJECT_ID)
-        snapshot = collect_org_quotas_and_licenses(headers, projects)
+        snapshot = collect_org_quotas_and_licenses(headers, projects, quota_project=GCP_PROJECT_ID)
         snapshot["discovered_projects"] = projects
         if snapshot.get("quotas") or snapshot.get("license_configs") or snapshot.get("engines"):
             _save_bq_snapshot(snapshot)
@@ -320,26 +377,90 @@ def _extract_client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def verify_iap_assertion(request: Request) -> str:
-    """Cryptographically verifies Google Cloud IAP ES256 JWT assertion (and optional bearer token)."""
-    if DASHBOARD_AUTH_TOKEN and request.url.path.startswith("/api/"):
-        auth_hdr = request.headers.get("authorization", "").strip()
-        token_val = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
-        if not token_val or not hmac.compare_digest(token_val, DASHBOARD_AUTH_TOKEN):
-            raise HTTPException(status_code=401, detail="Invalid or missing bearer token.")
+def _get_iap_certs(force_refresh: bool = False) -> dict[str, str]:
+    """Fetch and cache Google IAP ES256 PEM public keys (1h TTL; forced refresh on key rotation)."""
+    now = time.time()
+    with _iap_certs_lock:
+        if (
+            not force_refresh
+            and _iap_certs_cache["certs"]
+            and (now - _iap_certs_cache["ts"]) < IAP_CERTS_TTL_SEC
+        ):
+            return dict(_iap_certs_cache["certs"])
 
+    resp = _iap_http.get(IAP_CERTS_URL, timeout=10)
+    if resp.status_code != 200:
+        raise RuntimeError(f"Failed to fetch IAP public keys (HTTP {resp.status_code}).")
+    certs = resp.json()
+    if not isinstance(certs, dict) or not certs:
+        raise RuntimeError("Invalid IAP public keys response format.")
+
+    with _iap_certs_lock:
+        _iap_certs_cache["ts"] = time.time()
+        _iap_certs_cache["certs"] = dict(certs)
+    return dict(certs)
+
+
+def _allowed_iap_audiences() -> set[str]:
+    """Return the strict exact allowlist of valid IAP JWT audience strings for this service."""
+    if EXPLICIT_IAP_AUDIENCE:
+        return {a.strip() for a in EXPLICIT_IAP_AUDIENCE.split(",") if a.strip()}
+    allowed: set[str] = set()
+    if GCP_PROJECT_NUMBER:
+        allowed.update(
+            {
+                f"/projects/{GCP_PROJECT_NUMBER}/locations/{GCP_REGION}/services/{SERVICE_NAME}",
+                f"/projects/{GCP_PROJECT_NUMBER}/iap_web/cloud_run-{GCP_REGION}/services/{SERVICE_NAME}",
+            }
+        )
+        if GCP_PROJECT_ID:
+            allowed.add(f"/projects/{GCP_PROJECT_ID}/locations/{GCP_REGION}/services/{SERVICE_NAME}")
+    return allowed
+
+
+def verify_iap_assertion(request: Request) -> str:
+    """Cryptographically verifies Google Cloud IAP ES256 JWT assertion (and optional bearer token).
+
+    Security invariants:
+    - If X-Goog-IAP-JWT-Assertion is present, ALWAYS cryptographically verify it with hardcoded ES256.
+    - Rejects alg=none or any non-ES256 algorithm, invalid signature, expired/future tokens, wrong issuer,
+      or audience outside the exact allowlist (preventing cross-service and cross-project token replay).
+    - Fails closed whenever REQUIRE_IAP_AUTH=true (regardless of runtime environment).
+    - Supports DASHBOARD_AUTH_TOKEN bearer authentication for headless /api/ automation.
+    """
     assertion = request.headers.get("x-goog-iap-jwt-assertion", "").strip()
     if not assertion:
-        if REQUIRE_IAP_AUTH and IS_CLOUD_RUN:
+        if DASHBOARD_AUTH_TOKEN and request.url.path.startswith("/api/"):
+            auth_hdr = request.headers.get("authorization", "").strip()
+            token_val = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+            if token_val and hmac.compare_digest(token_val, DASHBOARD_AUTH_TOKEN):
+                return ""
+            raise HTTPException(status_code=401, detail="Invalid or missing bearer token.")
+        if REQUIRE_IAP_AUTH:
             raise HTTPException(status_code=401, detail="Authentication required via Google Identity-Aware Proxy.")
         return ""
 
+    # Enforce hardcoded ES256 algorithm before verifying (rejects alg=none, HS256, RS256, etc.)
     try:
-        claims = id_token.verify_token(
+        header = gauth_jwt.decode_header(assertion)
+    except Exception as exc:
+        logger.warning("IAP JWT header parse failed: %s", exc)
+        raise HTTPException(status_code=401, detail="Invalid authentication assertion.") from exc
+
+    if header.get("alg") != "ES256":
+        logger.warning("Rejected IAP JWT with unexpected algorithm: %r", header.get("alg"))
+        raise HTTPException(status_code=401, detail="Invalid authentication algorithm.")
+
+    kid = header.get("kid")
+    try:
+        certs = _get_iap_certs(force_refresh=False)
+        if kid and kid not in certs:
+            certs = _get_iap_certs(force_refresh=True)
+        claims = gauth_jwt.decode(
             assertion,
-            _google_auth_req,
+            certs=certs,
             audience=None,
-            certs_url=IAP_CERTS_URL,
+            clock_skew_in_seconds=10,
         )
     except Exception as exc:
         logger.warning("IAP JWT cryptographic verification failed: %s", exc)
@@ -351,26 +472,11 @@ def verify_iap_assertion(request: Request) -> str:
     aud = str(claims.get("aud") or "")
     email = str(claims.get("email") or "").lower()
 
-    allowed_audiences = {
-        f"/projects/{GCP_PROJECT_ID}/locations/{GCP_REGION}/services/{SERVICE_NAME}",
-    }
-    if EXPLICIT_IAP_AUDIENCE:
-        allowed_audiences.add(EXPLICIT_IAP_AUDIENCE)
-    if GCP_PROJECT_NUMBER:
-        allowed_audiences.update(
-            {
-                f"/projects/{GCP_PROJECT_NUMBER}/locations/{GCP_REGION}/services/{SERVICE_NAME}",
-                f"/projects/{GCP_PROJECT_NUMBER}/iap_web/cloud_run-{GCP_REGION}/services/{SERVICE_NAME}",
-                f"https://{SERVICE_NAME}-{GCP_PROJECT_NUMBER}.{GCP_REGION}.run.app",
-            }
-        )
-
-    aud_ok = (
-        aud in allowed_audiences
-        or (bool(GCP_PROJECT_NUMBER) and aud.startswith(f"/projects/{GCP_PROJECT_NUMBER}/"))
-        or (not GCP_PROJECT_NUMBER and not EXPLICIT_IAP_AUDIENCE and f"/services/{SERVICE_NAME}" in aud)
-    )
-    if not aud_ok:
+    allowed_audiences = _allowed_iap_audiences()
+    if not allowed_audiences:
+        logger.error("IAP JWT received but neither IAP_AUDIENCE nor GCP_PROJECT_NUMBER is configured.")
+        raise HTTPException(status_code=403, detail="IAP audience configuration missing.")
+    if aud not in allowed_audiences:
         raise HTTPException(status_code=403, detail="Token audience mismatch.")
 
     if GCP_ORG_DOMAIN and not email.endswith(f"@{GCP_ORG_DOMAIN}"):
@@ -433,8 +539,8 @@ def _get_sink_status() -> dict[str, Any]:
     return status
 
 
-def _query_billing(days: int, force: bool = False) -> dict[str, Any]:
-    empty = {
+def _query_billing(days: int, project: str = "ALL", force: bool = False) -> dict[str, Any]:
+    empty: dict[str, Any] = {
         "enabled": False,
         "table": BILLING_EXPORT_TABLE,
         "gross_usd": 0.0,
@@ -445,22 +551,25 @@ def _query_billing(days: int, force: bool = False) -> dict[str, Any]:
         "overage_usd": 0.0,
         "daily_trend": [],
         "skus": [],
+        "error": "",
     }
     if not BILLING_EXPORT_TABLE or not _SAFE_BQ_FQN_RE.match(BILLING_EXPORT_TABLE):
         return empty
 
+    cache_key = (days, project)
     now = time.time()
     if not force:
         with _billing_cache_lock:
-            hit = _billing_cache.get(days)
+            hit = _billing_cache.get(cache_key)
             if hit and (now - hit[0]) < BILLING_CACHE_TTL_SEC:
                 return hit[1]
 
-    # Single scan of Cloud Billing export returning both SKU ledger and daily trend
+    project_clause = "AND project.id = @project" if project != "ALL" else ""
+    # Single scan of Cloud Billing export returning exact aggregate totals, top-100 SKU ledger, and daily trend
     sql = f"""
     WITH filtered AS (
       SELECT
-        FORMAT_DATE('%Y-%m-%d', DATE(usage_start_time)) AS day,
+        FORMAT_DATE('%Y-%m-%d', DATE(usage_start_time, @tz)) AS day,
         service.description AS service_desc,
         sku.description AS sku_desc,
         project.id AS project_id,
@@ -468,6 +577,7 @@ def _query_billing(days: int, force: bool = False) -> dict[str, Any]:
         CAST(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0.0) AS FLOAT64) AS credits_amt
       FROM `{BILLING_EXPORT_TABLE}`
       WHERE usage_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+        {project_clause}
         AND (
           LOWER(sku.description) LIKE '%gemini enterprise%'
           OR LOWER(sku.description) LIKE '%agentspace%'
@@ -477,6 +587,40 @@ def _query_billing(days: int, force: bool = False) -> dict[str, Any]:
         )
     )
     SELECT
+      TO_JSON_STRING((
+        SELECT AS STRUCT
+          ROUND(IFNULL(SUM(gross_cost), 0.0), 2) AS gross_usd,
+          ROUND(IFNULL(SUM(credits_amt), 0.0), 2) AS credits_usd,
+          ROUND(IFNULL(SUM(gross_cost + credits_amt), 0.0), 2) AS net_usd,
+          ROUND(IFNULL(SUM(IF(
+            LOWER(IFNULL(sku_desc, '')) LIKE '%subscription%'
+            OR LOWER(IFNULL(sku_desc, '')) LIKE '%seat%'
+            OR LOWER(IFNULL(sku_desc, '')) LIKE '%license%',
+            gross_cost + credits_amt, 0.0
+          )), 0.0), 2) AS subscriptions_usd,
+          ROUND(IFNULL(SUM(IF(
+            NOT (
+              LOWER(IFNULL(sku_desc, '')) LIKE '%subscription%'
+              OR LOWER(IFNULL(sku_desc, '')) LIKE '%seat%'
+              OR LOWER(IFNULL(sku_desc, '')) LIKE '%license%'
+            ) AND (
+              LOWER(IFNULL(sku_desc, '')) LIKE '%index%'
+              OR LOWER(IFNULL(sku_desc, '')) LIKE '%storage%'
+            ),
+            gross_cost + credits_amt, 0.0
+          )), 0.0), 2) AS data_index_usd,
+          ROUND(IFNULL(SUM(IF(
+            NOT (
+              LOWER(IFNULL(sku_desc, '')) LIKE '%subscription%'
+              OR LOWER(IFNULL(sku_desc, '')) LIKE '%seat%'
+              OR LOWER(IFNULL(sku_desc, '')) LIKE '%license%'
+              OR LOWER(IFNULL(sku_desc, '')) LIKE '%index%'
+              OR LOWER(IFNULL(sku_desc, '')) LIKE '%storage%'
+            ),
+            gross_cost + credits_amt, 0.0
+          )), 0.0), 2) AS overage_usd
+        FROM filtered
+      )) AS totals_json,
       TO_JSON_STRING((
         SELECT ARRAY_AGG(STRUCT(service_desc, sku_desc, project_id, gross_usd, credits_usd, net_usd, line_items) ORDER BY gross_usd DESC LIMIT 100)
         FROM (
@@ -505,44 +649,39 @@ def _query_billing(days: int, force: bool = False) -> dict[str, Any]:
       )) AS daily_json
     """
     try:
-        params = [bigquery.ScalarQueryParameter("days", "INT64", days)]
+        params: list[bigquery.ScalarQueryParameter] = [
+            bigquery.ScalarQueryParameter("days", "INT64", days),
+            bigquery.ScalarQueryParameter("tz", "STRING", ORG_TIMEZONE),
+        ]
+        if project != "ALL":
+            params.append(bigquery.ScalarQueryParameter("project", "STRING", project))
         rows = _run_bq(sql, params, max_bytes=BILLING_MAX_BYTES_BILLED)
+        totals = _parse_json_obj(rows[0].get("totals_json"), {}) if rows else {}
         sku_rows = _parse_json_list(rows[0].get("skus_json")) if rows else []
         daily_rows = _parse_json_list(rows[0].get("daily_json")) if rows else []
     except Exception as exc:
         logger.warning("Billing export query failed: %s", exc)
-        return {**empty, "enabled": True}
-
-    gross = round(sum(float(r.get("gross_usd") or 0) for r in sku_rows), 2)
-    credits = round(sum(float(r.get("credits_usd") or 0) for r in sku_rows), 2)
-    net = round(sum(float(r.get("net_usd") or 0) for r in sku_rows), 2)
-    subs = 0.0
-    data_idx = 0.0
-    overage = 0.0
-    for r in sku_rows:
-        desc = str(r.get("sku_desc") or "").lower()
-        val = float(r.get("net_usd") or 0)
-        if "subscription" in desc or "seat" in desc or "license" in desc:
-            subs += val
-        elif "index" in desc or "storage" in desc:
-            data_idx += val
-        else:
-            overage += val
+        return {
+            **empty,
+            "enabled": True,
+            "error": "Cloud Billing query failed. Verify BigQuery READER permissions, dataset region, and BILLING_MAX_BYTES_BILLED.",
+        }
 
     result = {
         "enabled": True,
         "table": BILLING_EXPORT_TABLE,
-        "gross_usd": gross,
-        "credits_usd": credits,
-        "net_usd": net,
-        "subscriptions_usd": round(subs, 2),
-        "data_index_usd": round(data_idx, 2),
-        "overage_usd": round(overage, 2),
+        "gross_usd": round(float(totals.get("gross_usd") or 0.0), 2),
+        "credits_usd": round(float(totals.get("credits_usd") or 0.0), 2),
+        "net_usd": round(float(totals.get("net_usd") or 0.0), 2),
+        "subscriptions_usd": round(float(totals.get("subscriptions_usd") or 0.0), 2),
+        "data_index_usd": round(float(totals.get("data_index_usd") or 0.0), 2),
+        "overage_usd": round(float(totals.get("overage_usd") or 0.0), 2),
         "daily_trend": daily_rows,
         "skus": sku_rows,
+        "error": "",
     }
     with _billing_cache_lock:
-        _billing_cache[days] = (time.time(), result)
+        _cache_put(_billing_cache, cache_key, result, BILLING_CACHE_MAX_ENTRIES, BILLING_CACHE_TTL_SEC)
     return result
 
 
@@ -560,27 +699,29 @@ def _build_dashboard_payload(
     host_proj = GCP_PROJECT_ID or bq.project
     view_fqn = f"`{host_proj}.{MONITORING_DATASET}.v_ge_events`"
 
-    where_parts = ["event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)"]
+    scan_days = max(days, 30)
+    dim_where_parts: list[str] = []
     params: list[bigquery.ScalarQueryParameter] = [
         bigquery.ScalarQueryParameter("days", "INT64", days),
+        bigquery.ScalarQueryParameter("scan_days", "INT64", scan_days),
         bigquery.ScalarQueryParameter("tz", "STRING", ORG_TIMEZONE),
     ]
     if project != "ALL":
-        where_parts.append("project_id = @project")
+        dim_where_parts.append("project_id = @project")
         params.append(bigquery.ScalarQueryParameter("project", "STRING", project))
     if location != "ALL":
-        where_parts.append("location = @location")
+        dim_where_parts.append("location = @location")
         params.append(bigquery.ScalarQueryParameter("location", "STRING", location))
     if engine != "ALL":
-        where_parts.append("engine_id = @engine")
+        dim_where_parts.append("engine_id = @engine")
         params.append(bigquery.ScalarQueryParameter("engine", "STRING", engine))
     if model != "ALL":
-        where_parts.append("model_id = @model")
+        dim_where_parts.append("model_id = @model")
         params.append(bigquery.ScalarQueryParameter("model", "STRING", model))
     if agent != "ALL":
-        where_parts.append("agent_name = @agent")
+        dim_where_parts.append("agent_name = @agent")
         params.append(bigquery.ScalarQueryParameter("agent", "STRING", agent))
-    where_sql = " AND ".join(where_parts)
+    dim_where_sql = " AND ".join(dim_where_parts) if dim_where_parts else "TRUE"
 
     def _safe_bq(sql: str, q_params: list[bigquery.ScalarQueryParameter]) -> list[dict[str, Any]]:
         try:
@@ -599,12 +740,17 @@ def _build_dashboard_payload(
         input_tokens, cached_tokens, output_tokens, thinking_tokens, total_tokens,
         wtu_estimate, est_cost_usd, cache_savings_usd
       FROM {view_fqn}
-      WHERE event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
+      WHERE event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @scan_days DAY)
+    ),
+    dim_filtered AS (
+      SELECT *
+      FROM window_all
+      WHERE {dim_where_sql}
     ),
     base AS (
       SELECT *
-      FROM window_all
-      WHERE {where_sql}
+      FROM dim_filtered
+      WHERE event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
     ),
     non_conn AS (
       SELECT * FROM base WHERE event_source != 'connector_activity'
@@ -640,8 +786,11 @@ def _build_dashboard_payload(
           COUNT(DISTINCT IF(event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 DAY) AND user_email != 'unattributed', user_email, NULL)) AS dau,
           COUNT(DISTINCT IF(event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY) AND user_email != 'unattributed', user_email, NULL)) AS wau,
           COUNT(DISTINCT IF(event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY) AND user_email != 'unattributed', user_email, NULL)) AS mau,
-          COUNT(DISTINCT NULLIF(conversation_id, '')) AS total_conversations
-        FROM base
+          ARRAY_AGG(DISTINCT IF(event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 DAY) AND user_email != 'unattributed', user_email, NULL) IGNORE NULLS LIMIT 5000) AS dau_users,
+          ARRAY_AGG(DISTINCT IF(event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY) AND user_email != 'unattributed', user_email, NULL) IGNORE NULLS LIMIT 5000) AS wau_users,
+          ARRAY_AGG(DISTINCT IF(event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY) AND user_email != 'unattributed', user_email, NULL) IGNORE NULLS LIMIT 5000) AS mau_users,
+          COUNT(DISTINCT IF(event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY), NULLIF(conversation_id, ''), NULL)) AS total_conversations
+        FROM dim_filtered
       )) AS dau_json,
       TO_JSON_STRING((
         SELECT ARRAY_AGG(STRUCT(
@@ -767,13 +916,14 @@ def _build_dashboard_payload(
           ARRAY_AGG(DISTINCT NULLIF(model_id, '') IGNORE NULLS) AS models,
           ARRAY_AGG(DISTINCT NULLIF(agent_name, '') IGNORE NULLS) AS agents
         FROM window_all
+        WHERE event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
       )) AS filters_json
     """
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_sink = pool.submit(_get_sink_status)
         f_live = pool.submit(_get_live_quotas_and_licenses, force_live)
-        f_billing = pool.submit(_query_billing, days, force_live)
+        f_billing = pool.submit(_query_billing, days, project, force_live)
         f_telemetry = pool.submit(_safe_bq, consolidated_sql, params)
 
         sink_status = f_sink.result()
@@ -919,20 +1069,22 @@ def _build_dashboard_payload(
         out.sort(key=lambda x: x["effective_limit"], reverse=True)
         return out
 
-    # Aggregate primary weekly org WTU pool (sobi + agentic weekly pools)
-    weekly_wtu_pools = [p for p in wtu_pools if p["window"] == "7d"]
+    wtu_pools_grouped = _aggregate_pools(wtu_pools)
+    feature_pools_grouped = _aggregate_pools(feature_pools)
+
+    # Aggregate primary weekly & daily org WTU totals from the grouped visible pools so KPIs match the Quotas tab
+    visible_weekly_keys = {p["key"] for p in wtu_pools_grouped if p["window"] == "7d"}
+    raw_weekly_wtu_pools = [p for p in wtu_pools if p["window"] == "7d" and p["key"] in visible_weekly_keys]
+    weekly_wtu_pools = [p for p in wtu_pools_grouped if p["window"] == "7d"]
     org_wtu_limit = sum(p["effective_limit"] for p in weekly_wtu_pools)
     org_wtu_used = sum(p["used"] for p in weekly_wtu_pools)
     org_wtu_remaining = max(0, org_wtu_limit - org_wtu_used)
-    org_wtu_pct_remaining = round((org_wtu_remaining / org_wtu_limit) * 100.0, 2) if org_wtu_limit > 0 else 100.0
+    org_wtu_pct_remaining = round((org_wtu_remaining / org_wtu_limit) * 100.0, 2) if org_wtu_limit > 0 else 0.0
 
-    daily_wtu_pools = [p for p in wtu_pools if p["window"] == "1d"]
+    daily_wtu_pools = [p for p in wtu_pools_grouped if p["window"] == "1d"]
     daily_wtu_limit = sum(p["effective_limit"] for p in daily_wtu_pools)
     daily_wtu_used = sum(p["used"] for p in daily_wtu_pools)
     daily_wtu_remaining = max(0, daily_wtu_limit - daily_wtu_used)
-
-    wtu_pools_grouped = _aggregate_pools(wtu_pools)
-    feature_pools_grouped = _aggregate_pools(feature_pools)
 
     # 3. License Governance & User Leaderboard merge
     filtered_lcs = [
@@ -1173,21 +1325,26 @@ def _build_dashboard_payload(
                 pass
     active_users_count = len(active_user_emails)
 
-    dau = int(dau_wau_mau.get("dau") or 0)
-    wau = int(dau_wau_mau.get("wau") or 0)
-    mau = max(int(dau_wau_mau.get("mau") or 0), active_users_count)
-    # Also incorporate lastLoginTime for DAU/WAU if Cloud Logging hasn't streamed today yet
+    dau_emails: set[str] = set(dau_wau_mau.get("dau_users") or [])
+    wau_emails: set[str] = set(dau_wau_mau.get("wau_users") or [])
+    mau_emails: set[str] = set(dau_wau_mau.get("mau_users") or [])
+    # Incorporate lastLoginTime across the entire license roster so DAU/WAU/MAU reflect real distinct logins
     for ul in license_roster:
         if ul.get("last_login_time"):
             try:
                 dt = datetime.datetime.fromisoformat(ul["last_login_time"].replace("Z", "+00:00"))
                 age_days = (now_utc - dt).total_seconds() / 86400.0
                 if age_days <= 1.0:
-                    dau = max(dau, 1)
+                    dau_emails.add(ul["user_email"])
                 if age_days <= 7.0:
-                    wau = max(wau, 1)
+                    wau_emails.add(ul["user_email"])
+                if age_days <= 30.0:
+                    mau_emails.add(ul["user_email"])
             except Exception:
                 pass
+    dau = max(int(dau_wau_mau.get("dau") or 0), len(dau_emails))
+    wau = max(int(dau_wau_mau.get("wau") or 0), len(wau_emails), dau)
+    mau = max(int(dau_wau_mau.get("mau") or 0), len(mau_emails), wau)
     stickiness_pct = round((dau / mau) * 100.0, 1) if mau > 0 else 0.0
     seat_util_pct = round((seats_assigned / seats_total) * 100.0, 1) if seats_total > 0 else 0.0
     avg_daily_wtu = org_wtu_used / 7.0 if org_wtu_used > 0 else (total_wtu_period / max(days, 1))
@@ -1223,7 +1380,7 @@ def _build_dashboard_payload(
         ps = proj_stats.setdefault(lc["project_id"], {"project_id": lc["project_id"], "display_name": lc["project_id"], "apps_count": 0, "active_seats": 0, "assigned_seats": 0, "requests": 0, "total_tokens": 0, "wtu_limit": 0, "wtu_remaining": 0})
         ps["active_seats"] += int(lc["license_count"] or 0)
         ps["assigned_seats"] += int(lc["used_count"] or 0)
-    for wp in weekly_wtu_pools:
+    for wp in raw_weekly_wtu_pools:
         ps = proj_stats.setdefault(wp["project_id"], {"project_id": wp["project_id"], "display_name": wp["project_id"], "apps_count": 0, "active_seats": 0, "assigned_seats": 0, "requests": 0, "total_tokens": 0, "wtu_limit": 0, "wtu_remaining": 0})
         ps["wtu_limit"] += wp["effective_limit"]
         ps["wtu_remaining"] += wp["remaining"]
@@ -1398,6 +1555,13 @@ def _build_dashboard_payload(
 # ---------------------------------------------------------------------------
 # FastAPI Application & Security Middleware
 # ---------------------------------------------------------------------------
+def _with_viewer_email(payload: dict[str, Any], viewer_email: str) -> dict[str, Any]:
+    """Return a shallow copy of a cached dashboard payload with the caller's viewer_email injected."""
+    meta = dict(payload.get("meta") or {})
+    meta["viewer_email"] = viewer_email
+    return {**payload, "meta": meta}
+
+
 def _get_or_compute_dashboard(
     days: int,
     project: str,
@@ -1409,12 +1573,13 @@ def _get_or_compute_dashboard(
 ) -> dict[str, Any]:
     """Single-flight cached dashboard loader so concurrent requests & startup pre-warm share 1 BigQuery job."""
     cache_key = f"{days}|{project}|{location}|{engine}|{model}|{agent}"
+    waits = 0
     while True:
         now = time.time()
         with _dashboard_cache_lock:
             hit = _dashboard_cache.get(cache_key)
             if hit and (now - hit[0]) < DASHBOARD_CACHE_TTL_SEC:
-                return hit[1]
+                return _with_viewer_email(hit[1], viewer_email)
             inflight_ev = _dashboard_inflight.get(cache_key)
             if inflight_ev is None:
                 inflight_ev = threading.Event()
@@ -1424,10 +1589,14 @@ def _get_or_compute_dashboard(
                 is_owner = False
 
         if not is_owner:
-            inflight_ev.wait(timeout=30.0)
+            if not inflight_ev.wait(timeout=30.0):
+                waits += 1
+                if waits >= 2:
+                    raise HTTPException(status_code=504, detail="Dashboard telemetry query timed out.")
             continue
 
         try:
+            # Cache viewer-agnostic payload to prevent cross-user viewer_email leakage
             payload = _build_dashboard_payload(
                 days=days,
                 project=project,
@@ -1435,11 +1604,17 @@ def _get_or_compute_dashboard(
                 engine=engine,
                 model=model,
                 agent=agent,
-                viewer_email=viewer_email,
+                viewer_email="",
             )
             with _dashboard_cache_lock:
-                _dashboard_cache[cache_key] = (time.time(), payload)
-            return payload
+                _cache_put(
+                    _dashboard_cache,
+                    cache_key,
+                    payload,
+                    DASHBOARD_CACHE_MAX_ENTRIES,
+                    DASHBOARD_CACHE_TTL_SEC,
+                )
+            return _with_viewer_email(payload, viewer_email)
         finally:
             with _dashboard_cache_lock:
                 _dashboard_inflight.pop(cache_key, None)
@@ -1493,6 +1668,27 @@ async def global_safe_exception_handler(request: Request, exc: Exception):
     )
 
 
+def _try_acquire_sync_slot(rate_key: str) -> tuple[bool, str]:
+    """Atomically check & reserve both the global sync cooldown and per-client sync quota."""
+    global _global_sync_ts
+    now = time.monotonic()
+    with _rate_lock:
+        if _global_sync_ts > 0.0 and (now - _global_sync_ts) < GLOBAL_SYNC_COOLDOWN_SEC:
+            return False, "Sync cooldown active. Please wait a few seconds."
+        if len(_sync_buckets) > 4096:
+            expired = [k for k, dq in _sync_buckets.items() if not dq or (now - dq[-1]) > 300]
+            for k in expired:
+                del _sync_buckets[k]
+        dq = _sync_buckets[rate_key]
+        while dq and (now - dq[0]) > 300:
+            dq.popleft()
+        if len(dq) >= 3:
+            return False, "Sync rate limit exceeded. Please wait before syncing again."
+        dq.append(now)
+        _global_sync_ts = now
+        return True, ""
+
+
 @app.middleware("http")
 async def security_and_rate_limit_middleware(request: Request, call_next):
     path = request.url.path
@@ -1504,7 +1700,7 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
             path,
         )
 
-    if path == "/api/health":
+    if path == "/api/health" and request.method in ("GET", "HEAD"):
         return _attach_security_headers(
             JSONResponse({"status": "ok", "service": "gemini-enterprise-org-dashboard"}),
             path,
@@ -1544,28 +1740,25 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
             check_url = origin or referer
             if check_url and host:
                 parsed = urlparse(check_url)
-                if parsed.netloc.lower() != host:
+                if parsed.scheme not in ("http", "https") or parsed.netloc.lower() != host:
                     return _attach_security_headers(
                         JSONResponse({"detail": "Origin mismatch."}, status_code=403),
                         path,
                     )
 
-            # Global cooldown + per-IP rate limit on /api/sync to prevent billing/quota exhaustion
-            global _global_sync_ts
-            now_mono = time.monotonic()
-            with _rate_lock:
-                if (now_mono - _global_sync_ts) < GLOBAL_SYNC_COOLDOWN_SEC:
-                    return _attach_security_headers(
-                        JSONResponse({"detail": "Sync cooldown active. Please wait a few seconds."}, status_code=429),
-                        path,
-                    )
-            if not _check_rate_limit(_sync_buckets, rate_key, limit=3, window_sec=300):
+            # Only /api/sync accepts POST; reject other POST /api/* routes before consuming global sync cooldown
+            if path != "/api/sync":
                 return _attach_security_headers(
-                    JSONResponse({"detail": "Sync rate limit exceeded. Please wait before syncing again."}, status_code=429),
+                    JSONResponse({"detail": "Not found."}, status_code=404),
                     path,
                 )
-            with _rate_lock:
-                _global_sync_ts = time.monotonic()
+
+            ok, msg = _try_acquire_sync_slot(rate_key)
+            if not ok:
+                return _attach_security_headers(
+                    JSONResponse({"detail": msg}, status_code=429),
+                    path,
+                )
         else:
             if not _check_rate_limit(_read_buckets, rate_key, limit=45, window_sec=60):
                 return _attach_security_headers(
@@ -1583,8 +1776,6 @@ def api_health() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "gemini-enterprise-org-dashboard",
-        "project_id": GCP_PROJECT_ID,
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
 
 
@@ -1619,12 +1810,16 @@ def api_dashboard(
 def api_user_detail(
     email: str,
     days: int = Query(default=30, ge=1, le=90),
+    project: str = Query(default="ALL"),
+    location: str = Query(default="ALL"),
 ) -> dict[str, Any]:
     em = email.strip().lower()
     if em != "unattributed" and not is_valid_email(em):
         raise HTTPException(status_code=400, detail="Invalid user email parameter.")
+    p = _validate_filter(project)
+    loc = _validate_filter(location)
 
-    detail_key = f"{em}|{days}"
+    detail_key = f"{em}|{days}|{p}|{loc}"
     now = time.time()
     with _user_detail_cache_lock:
         hit = _user_detail_cache.get(detail_key)
@@ -1634,11 +1829,19 @@ def api_user_detail(
     bq = _get_bq()
     host_proj = GCP_PROJECT_ID or bq.project
     view_fqn = f"`{host_proj}.{MONITORING_DATASET}.v_ge_events`"
-    params = [
+    params: list[bigquery.ScalarQueryParameter] = [
         bigquery.ScalarQueryParameter("email", "STRING", em),
         bigquery.ScalarQueryParameter("days", "INT64", days),
         bigquery.ScalarQueryParameter("tz", "STRING", ORG_TIMEZONE),
     ]
+    extra_clauses: list[str] = []
+    if p != "ALL":
+        extra_clauses.append("AND project_id = @project")
+        params.append(bigquery.ScalarQueryParameter("project", "STRING", p))
+    if loc != "ALL":
+        extra_clauses.append("AND location = @location")
+        params.append(bigquery.ScalarQueryParameter("location", "STRING", loc))
+    extra_sql = "\n        ".join(extra_clauses)
 
     daily: list[dict[str, Any]] = []
     models: list[dict[str, Any]] = []
@@ -1655,6 +1858,7 @@ def api_user_detail(
       WHERE user_email = @email
         AND event_ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL @days DAY)
         AND event_source != 'connector_activity'
+        {extra_sql}
     )
     SELECT
       TO_JSON_STRING((
@@ -1738,7 +1942,12 @@ def api_user_detail(
         a["display_name"] = engine_name_map.get(a["engine_id"], a["engine_id"])
     for c in conversations:
         c["app_name"] = engine_name_map.get(c["engine_id"], c["engine_id"])
-    user_lcs = [ul for ul in live.get("user_licenses", []) if ul.get("user_email") == em]
+    user_lcs = [
+        ul for ul in live.get("user_licenses", [])
+        if ul.get("user_email") == em
+        and (p == "ALL" or ul.get("project_id") == p)
+        and (loc == "ALL" or ul.get("location") == loc)
+    ]
 
     result = {
         "user_email": em,
@@ -1750,9 +1959,13 @@ def api_user_detail(
         "conversations": conversations,
     }
     with _user_detail_cache_lock:
-        if len(_user_detail_cache) > 256:
-            _user_detail_cache.clear()
-        _user_detail_cache[detail_key] = (time.time(), result)
+        _cache_put(
+            _user_detail_cache,
+            detail_key,
+            result,
+            USER_DETAIL_CACHE_MAX_ENTRIES,
+            USER_DETAIL_CACHE_TTL_SEC,
+        )
     return result
 
 

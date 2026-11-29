@@ -22,7 +22,7 @@ When deploying Gemini Enterprise across an organization, platform, IT, and FinOp
 - **Per-User Usage & Fair-Share Caps:** Track tokens, requests, sessions, cache hit ratio, primary model/app, and `% of Single-User Weekly WTU Cap` per employee, with a click-to-inspect **User Investigation Drawer**.
 - **License Governance & Seat Reclamation:** Compare total purchased seats vs. assigned seats, identify **Inactive (>30d)** assigned seats eligible for reclamation, and flag users who hit `NO_LICENSE_ATTEMPTED_LOGIN`.
 - **FinOps & Cloud Billing Reconciliation:** Reconcile actual Google Cloud Billing Export invoices (Gross, Credits, Net spend, Seat Subscriptions, Data Index storage, and Overages) alongside Prompt Cache cost avoidance (`$ saved`).
-- **Privacy-First & Zero-Trust Ready:** Extracts **zero prompt text and zero AI replies**. Runs as a non-root, read-only container with a custom **6-permission strictly read-only IAM role**, cryptographic ES256 IAP JWT verification, strict CSP, and anti-CSRF protections.
+- **Privacy-First & Zero-Trust Ready:** Curated tables, views, and APIs extract **zero prompt text and zero AI replies** (with 30-day default retention on the optional raw Cloud Logging sink dataset). Runs as a non-root container (`UID 10001`, read-only `/app`) with a custom **7-permission strictly read-only IAM role**, cached cryptographic ES256 IAP JWT verification, strict CSP, and anti-CSRF protections.
 
 ---
 
@@ -42,7 +42,7 @@ flowchart LR
     BQRaw[("BigQuery Raw Sink Dataset<br/>User Activity & GenAI Telemetry")]
     BQMon[("BigQuery Curated Dataset<br/>Partitioned Events, Snapshot Cache,<br/>Pricing & Analytical View")]
     Billing[("Optional: Cloud Billing<br/>Standard Export Table")]
-    CR["Hardened Cloud Run Service<br/>FastAPI + React + Tree-Shaken ECharts<br/>Non-Root UID 10001 / Read-Only FS"]
+    CR["Hardened Cloud Run Service<br/>FastAPI + React + Tree-Shaken ECharts<br/>Non-Root UID 10001 / Read-Only /app"]
     IAP["Identity-Aware Proxy (IAP)<br/>Zero-Trust Org Access"]
   end
 
@@ -68,7 +68,7 @@ flowchart LR
 | **3. Users, Licenses & Apps** | Full searchable/filterable **Per-User Tracker** (`All` / `Queries` / `Licensed` / `Inactive`), slide-out **User Investigation Drawer** (daily tokens, 7D WTU vs. single-user cap, assigned licenses, models, apps, recent sessions), **Active License Pools**, **Active Apps Fleet**, and **Data Connector Health**. |
 | **4. FinOps & Cloud Billing** | Actual GCP **Net Invoice Spend**, **Gross vs. Credits**, **Seat Subscriptions vs. Data Index vs. Overages**, **Prompt Cache Savings**, daily invoice trend chart, and searchable **Live Cloud Billing SKU Ledger**. |
 
-Also included: **Light & Dark mode**, full **mobile & tablet responsiveness**, global **Date Range (`7D/14D/30D/90D`) / Project / Region** filters, instant **stale-while-revalidate** client hydration, and an on-demand **Sync Data** button.
+Also included: **Light & Dark mode**, full **mobile & tablet responsiveness**, global **Date Range (`7D/14D/30D/90D`) / Project / Region** filters, instant **in-memory session caching** (no PII persisted to `localStorage`), and an on-demand **Sync Data** button.
 
 ### Workspace Previews *(Shown with synthetic `acme.example` demo data)*
 
@@ -97,7 +97,7 @@ Click the button below to open this repository directly inside **Google Cloud Sh
 ### Option 2: CLI Turnkey Installer
 
 #### Prerequisites
-1. **Google Cloud SDK (`gcloud` & `bq`)** and **Python 3.10+**.
+1. **Google Cloud SDK (`gcloud` & `bq`)** and **Python 3.11+**.
 2. A **Host GCP Project** with Billing enabled to run Cloud Run and BigQuery.
 3. IAM roles for the person running `./install.sh`:
    - Host project: `Owner` (or `Editor` + `Project IAM Admin` + `Cloud Run Admin`).
@@ -155,16 +155,16 @@ gcloud beta iap web add-iam-policy-binding \
 2. **Bootstraps BigQuery** (`gemini_enterprise_raw_logs`, `gemini_enterprise_monitoring`, partitioned/clustered `ge_historical_events`, `ge_org_snapshot`, seeded `model_pricing_rates`, and the deduplicated analytical view `v_ge_events`).
 3. **Provisions the Cloud Logging Sink** (`gemini-enterprise-org-bq-sink`) at Organization, Folder, or Project scope with automatic dataset `WRITER` binding.
 4. **Backfills the last 30 days** of Gemini Enterprise Cloud Logging metadata (`gemini_enterprise_user_activity`, `gen_ai.client.inference.operation.details`, `connector_activity`) so the dashboard has data immediately on first open.
-5. **Builds & deploys the hardened Cloud Run service** (`Dockerfile` multi-stage Node 24 + Python 3.13 slim, React 19 + Vite 7 + Tailwind CSS v4, non-root UID `10001`, read-only `/app`).
-6. **Applies strict least-privilege IAM** — creates dedicated runtime Service Account `ge-dashboard-sa@<PROJECT>.iam.gserviceaccount.com` with custom strictly read-only Discovery Engine role (`geDashboardReadOnly`, 6 read-only permissions, zero write/admin rights) and dataset/table-scoped BigQuery IAM.
+5. **Provisions least-privilege IAM & deploys the hardened Cloud Run service** — creates dedicated runtime Service Account `ge-dashboard-sa@<PROJECT>.iam.gserviceaccount.com` with custom strictly read-only role (`geDashboardReadOnly`, 7 read-only permissions, zero write/admin rights) and dataset/table-scoped BigQuery IAM *before* deploying the Cloud Run container (`Dockerfile` multi-stage Node 24 + Python 3.13 slim, React 19 + Vite 7 + Tailwind CSS v4, non-root UID `10001`, read-only `/app`).
+6. **Finalizes Zero-Trust IAP & runtime hardening** — enables Cloud Run IAP, provisions the Google-managed IAP service agent (`roles/run.invoker`), enforces `maxInstances=5`, and applies strict runtime headers.
 
 ---
 
 ## Performance & Security Highlights
 
-- **Sub-second Loads:** All 9 telemetry queries are consolidated into **1 single BigQuery CTE query** (plus 1 cached billing query), paired with Cloud Run startup pre-warming, single-flight request deduplication, 50% tree-shaken ECharts (`echarts/core`), and browser `localStorage` stale-while-revalidate hydration.
-- **Zero Prompt Content:** Raw query text, replies, and error bodies are explicitly discarded during extraction and never written to BigQuery.
-- **Defense-in-Depth:** Cryptographic ES256 IAP JWT verification (`google.oauth2.id_token.verify_token`), strict CSP without `'unsafe-inline'` scripts, anti-CSRF (`X-Requested-With`, `Sec-Fetch-Site`, `Origin`/`Host`), rightmost-IP rate limiting + global `/api/sync` cooldown, scanner-probe 404 blocking, and parameterized BigQuery SQL with byte-scan caps.
+- **Sub-second Loads:** All telemetry queries are consolidated into **1 single BigQuery CTE query** (plus 1 cached project-aware billing query), paired with Cloud Run startup pre-warming, single-flight request deduplication, tree-shaken ECharts (`echarts/core`), and in-memory session caching that honors `Cache-Control: no-store`.
+- **Metadata-Only Curated Layer:** Raw query text, replies, and error bodies are explicitly discarded during extraction into `ge_historical_events` and never exposed by `v_ge_events` or any API endpoint. The optional raw Cloud Logging sink dataset (`gemini_enterprise_raw_logs`) is provisioned with 30-day default partition retention; disable prompt/reply logging in Gemini Enterprise Admin or lock down dataset IAM to prevent raw prompt storage.
+- **Defense-in-Depth:** Cached cryptographic ES256 IAP JWT verification (`google.auth.jwt` against Google's official PEM public keys with hardcoded `ES256` algorithm and exact audience allowlist), strict CSP without `'unsafe-inline'` scripts, anti-CSRF (`X-Requested-With`, `Sec-Fetch-Site`, `Origin`/`Host`), rightmost-IP rate limiting + atomic global `/api/sync` cooldown, scanner-probe 404 blocking, and parameterized BigQuery SQL with byte-scan caps.
 
 See [docs/ARCHITECTURE_AND_SECURITY.md](docs/ARCHITECTURE_AND_SECURITY.md) for the full technical and security design.
 

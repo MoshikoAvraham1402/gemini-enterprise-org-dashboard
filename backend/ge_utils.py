@@ -67,6 +67,23 @@ def parse_engine_path(path: str) -> tuple[str, str, str]:
     return m.group("project"), m.group("location"), m.group("engine")
 
 
+def safe_int(value: Any, default: int = 0) -> int:
+    """Safely coerce numeric or string log fields to int without crashing ingestion."""
+    if value is None or isinstance(value, bool):
+        return int(value) if isinstance(value, bool) else default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(round(value))
+    try:
+        s = str(value).strip()
+        if not s:
+            return default
+        return int(round(float(s)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def compute_wtu(
     input_tokens: int,
     cached_tokens: int,
@@ -78,11 +95,11 @@ def compute_wtu(
     Formula:
       uncached_input * 1.0 + cached_input * 0.1 + (output + thinking) * 4.0
     """
-    inp = max(0, int(input_tokens or 0))
-    cached = min(inp, max(0, int(cached_tokens or 0)))
+    inp = max(0, safe_int(input_tokens))
+    cached = min(inp, max(0, safe_int(cached_tokens)))
     uncached = max(0, inp - cached)
-    out = max(0, int(output_tokens or 0))
-    think = max(0, int(thinking_tokens or 0))
+    out = max(0, safe_int(output_tokens))
+    think = max(0, safe_int(thinking_tokens))
     return int(round(uncached + (cached * 0.1) + ((out + think) * 4.0)))
 
 
@@ -127,7 +144,7 @@ def extract_user_activity_metadata(entry: dict[str, Any], project_id: str) -> di
     agent_name = str(agent_info.get("agent") or "").strip() or "core_assistant"
     ds_mode = str(ds_info.get("selectionMode") or "").strip()
 
-    status_code = int(status.get("code") or 0)
+    status_code = safe_int(status.get("code"), 0)
     severity = str(entry.get("severity") or ("ERROR" if status_code != 0 else "INFO")).upper()
     is_error = bool(status_code != 0 or severity in ("ERROR", "CRITICAL", "ALERT"))
 
@@ -166,10 +183,10 @@ def extract_inference_detail_metadata(entry: dict[str, Any], project_id: str) ->
     res = entry.get("resource") or {}
     res_labels = res.get("labels") or {}
 
-    inp = max(0, int(jp.get("gen_ai.usage.input_tokens") or 0))
-    cached = max(0, int(jp.get("gen_ai.usage.cache_read.input_tokens") or 0))
-    out = max(0, int(jp.get("gen_ai.usage.output_tokens") or 0))
-    thinking = max(0, int(jp.get("gen_ai.usage.reasoning.output_tokens") or 0))
+    inp = max(0, safe_int(jp.get("gen_ai.usage.input_tokens"), 0))
+    cached = max(0, safe_int(jp.get("gen_ai.usage.cache_read.input_tokens"), 0))
+    out = max(0, safe_int(jp.get("gen_ai.usage.output_tokens"), 0))
+    thinking = max(0, safe_int(jp.get("gen_ai.usage.reasoning.output_tokens"), 0))
     total = inp + out + thinking
 
     model_id = str(
@@ -270,13 +287,22 @@ def merge_trace_events(
         if not tid:
             continue
         existing = trace_user_map.get(tid)
-        # Prefer entries with an attributed user email & concrete model name
-        if existing is None or (
-            existing.get("user_email") == "unattributed" and ev.get("user_email") != "unattributed"
-        ) or (
-            existing.get("model_id") == "auto" and ev.get("model_id") != "auto"
-        ):
-            trace_user_map[tid] = ev
+        if existing is None:
+            trace_user_map[tid] = dict(ev)
+        else:
+            # Merge non-default fields instead of overwriting so a concrete model_id
+            # on a second event never clobbers an already-attributed user_email.
+            if existing.get("user_email") in ("", "unattributed") and ev.get("user_email") not in ("", "unattributed"):
+                existing["user_email"] = ev["user_email"]
+            if existing.get("model_id") in ("", "auto") and ev.get("model_id") not in ("", "auto"):
+                existing["model_id"] = ev["model_id"]
+                existing["model_provider"] = infer_provider(ev["model_id"])
+            if existing.get("engine_id") in ("", "default_engine") and ev.get("engine_id") not in ("", "default_engine"):
+                existing["engine_id"] = ev["engine_id"]
+            if not existing.get("model_selection_mode") and ev.get("model_selection_mode"):
+                existing["model_selection_mode"] = ev["model_selection_mode"]
+            if not existing.get("data_source_mode") and ev.get("data_source_mode"):
+                existing["data_source_mode"] = ev["data_source_mode"]
 
     merged: list[dict[str, Any]] = []
     traces_with_inference: set[str] = set()

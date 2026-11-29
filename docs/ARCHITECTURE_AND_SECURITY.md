@@ -34,10 +34,11 @@ WTU = Uncached_Input_Tokens
 
 ---
 
-## 3. Privacy-by-Design (Zero Prompt or Reply Exposure)
+## 3. Privacy-by-Design (Metadata-Only Curated Pipeline)
 
-- **Strict Metadata-Only Extraction:** `backend/ge_utils.py` explicitly extracts only counters (`input_tokens`, `cached_tokens`, `output_tokens`, `thinking_tokens`), identifiers (`user_email`, `engine_id`, `model_id`, `conversation_id`), timestamps, and status codes.
-- **Never Stored:** `query.text`, `serviceTextReply`, document snippets, connector payloads, and raw error bodies are never persisted to BigQuery or returned by any API endpoint.
+- **Strict Metadata-Only Extraction:** `backend/ge_utils.py` and the analytical view `v_ge_events` explicitly extract only counters (`input_tokens`, `cached_tokens`, `output_tokens`, `thinking_tokens`), identifiers (`user_email`, `engine_id`, `model_id`, `conversation_id`), timestamps, and status codes.
+- **Never Stored in Curated Tables or Returned by APIs:** `query.text`, `serviceTextReply`, document snippets, connector payloads, and raw error bodies are never persisted to `ge_historical_events` or returned by any API endpoint, and the SPA never caches org payloads in `localStorage`.
+- **Raw Cloud Logging Sink Dataset Governance:** When the optional Cloud Logging → BigQuery sink (`gemini_enterprise_raw_logs`) is enabled, Cloud Logging exports full raw log entries as emitted by Google Cloud (which may include prompt/reply fields if content logging is enabled in Gemini Enterprise Admin). `scripts/bootstrap_bigquery.py` applies a **30-day default partition expiration** on `gemini_enterprise_raw_logs` (configurable via `--raw-retention-days`); enterprises with strict zero-prompt requirements should keep content logging disabled in Gemini Enterprise Admin, use `--skip-sink` with scheduled `/api/sync` / `backfill_ge_logs.py` (which strips content prior to BigQuery), or restrict IAM on `gemini_enterprise_raw_logs`.
 - **100% Tenant Sovereignty:** All BigQuery tables, Cloud Logging sinks, and the Cloud Run service run exclusively inside your own GCP organization. Zero telemetry ever leaves your environment.
 
 ---
@@ -45,24 +46,26 @@ WTU = Uncached_Input_Tokens
 ## 4. Security Hardening Controls
 
 ### Least-Privilege IAM (Zero Admin Roles)
-`scripts/harden_cloud_run_security.py` creates a dedicated runtime Service Account (`ge-dashboard-sa@<PROJECT>.iam.gserviceaccount.com`) with **zero write/admin Discovery Engine permissions**:
+`scripts/harden_cloud_run_security.py` creates a dedicated runtime Service Account (`ge-dashboard-sa@<PROJECT>.iam.gserviceaccount.com`) **before** Cloud Run deploys, with **zero write/admin Discovery Engine permissions**:
 
-- **Custom Read-Only IAM Role (`geDashboardReadOnly`):** Contains only 6 read-only permissions:
+- **Custom Read-Only IAM Role (`geDashboardReadOnly`):** Contains only 7 read-only permissions:
   - `discoveryengine.engines.get`
   - `discoveryengine.engines.list`
   - `discoveryengine.licenseConfigs.get`
   - `discoveryengine.licenseConfigs.list`
   - `discoveryengine.userStores.get`
   - `discoveryengine.userStores.listUserLicenses`
-- **Other Project Roles:** `roles/logging.viewer`, `roles/monitoring.viewer`, `roles/serviceusage.serviceUsageViewer`, `roles/serviceusage.serviceUsageConsumer`, and `roles/bigquery.jobUser` (host project only).
-- **BigQuery IAM:** Dataset-level `READER` on `gemini_enterprise_raw_logs`, `gemini_enterprise_monitoring`, and optional billing dataset; table-level `roles/bigquery.dataEditor` **only** on `ge_historical_events` and `ge_org_snapshot`.
-- **Automatic Cleanup:** Explicitly revokes overly broad roles (`roles/discoveryengine.agentspaceAdmin`, `admin`, `editor`) if previously attached.
+  - `resourcemanager.projects.get` *(for org-wide accessible project discovery)*
+- **Other Project Roles:** `roles/logging.viewer`, `roles/monitoring.viewer`, `roles/serviceusage.serviceUsageViewer`, `roles/serviceusage.serviceUsageConsumer` (host project — also used as the `X-Goog-User-Project` billing/quota project for cross-project API scans), and `roles/bigquery.jobUser` (host project only).
+- **BigQuery IAM:** Dataset-level `READER` on `gemini_enterprise_raw_logs`, `gemini_enterprise_monitoring`, and optional billing dataset; table-level `roles/bigquery.dataEditor` **only** on `ge_historical_events` and `ge_org_snapshot` (preserving IAM policy version 3 / IAM Conditions).
+- **IAP Service Agent Binding:** In `--access iap` mode, provisions the Google-managed IAP service agent (`service-<PROJECT_NUMBER>@gcp-sa-iap.iam.gserviceaccount.com`) and grants it `roles/run.invoker` on the Cloud Run service.
+- **Automatic Cleanup:** Explicitly revokes overly broad roles (`roles/discoveryengine.agentspaceAdmin`, `admin`, `editor`) if previously attached, while preserving IAM Conditions (`requestedPolicyVersion=3`).
 
 ### Application & Container Hardening
-- **Cryptographic IAP Verification:** When `REQUIRE_IAP_AUTH=true` (or whenever an `X-Goog-IAP-JWT-Assertion` header is present), verifies the ES256 signature against Google's official JWKS (`https://www.gstatic.com/iap/verify/public_key-jwk`) and validates issuer (`https://cloud.google.com/iap`) and audience.
+- **Cryptographic IAP Verification:** When `REQUIRE_IAP_AUTH=true` (enforced unconditionally in all runtimes) or whenever an `X-Goog-IAP-JWT-Assertion` header is present, enforces hardcoded `alg="ES256"`, verifies the ECDSA signature, `iat`, and `exp` against Google's official PEM public keys (`https://www.gstatic.com/iap/verify/public_key`, cached with 1-hour TTL and key-rotation refresh), and validates issuer (`https://cloud.google.com/iap`) and an exact expected audience allowlist (no wildcard prefix/substring matching).
 - **Strict Security Headers & CSP:**
-  - `Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; upgrade-insecure-requests;`
-  - `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`.
+  - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'; upgrade-insecure-requests;`
+  - `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `Cache-Control: no-store` on all HTML and API responses.
 - **Anti-CSRF & Method Allowlist:** Requires custom header `X-Requested-With: GeminiEnterpriseDashboard`, validates `Sec-Fetch-Site` and `Origin`/`Host` on `POST`, and rejects methods outside `GET/POST/HEAD/OPTIONS` with `405`.
-- **Rate Limiting & Abuse Protection:** Bounded-memory rightmost-IP sliding-window rate limits (`45 req/min` reads, `3 req/5min` syncs + `15s` global sync cooldown), strict regex filter validation + parameterized BigQuery SQL, `404` on scanner probes (`/.env`, `/.git`, `/openapi.json`, `/swagger.json`), disabled OpenAPI/docs endpoints, and generic `500` error scrubbing.
-- **Hardened Container:** Multi-stage Docker build running as non-root `UID 10001`, read-only `/app` filesystem (`chmod -R a-w /app`), Uvicorn `--no-server-header`, and Cloud Run `maxInstances=5`.
+- **Rate Limiting & Abuse Protection:** Bounded-memory rightmost-IP sliding-window rate limits (`45 req/min` reads, `3 req/5min` syncs + atomic `15s` global `/api/sync` cooldown), bounded server-side caches with caller-isolated `viewer_email`, strict regex filter validation + parameterized BigQuery SQL, `404` on scanner probes (`/.env`, `/.git`, `/openapi.json`, `/swagger.json`), disabled OpenAPI/docs endpoints, and generic `500` error scrubbing.
+- **Hardened Container:** Multi-stage Docker build (`npm ci` with committed `package-lock.json`), non-root `UID 10001`, read-only `/app` tree (`chmod -R a-w /app`), Uvicorn `--no-server-header`, and Cloud Run `maxInstances=5`.

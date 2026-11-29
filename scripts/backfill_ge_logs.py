@@ -22,11 +22,13 @@ def main() -> None:
     parser.add_argument("--project", required=True)
     parser.add_argument("--dataset", default="gemini_enterprise_monitoring")
     parser.add_argument("--days", type=int, default=30)
+    parser.add_argument("--max-pages", type=int, default=40, help="Max Cloud Logging API pages per log type per project")
     parser.add_argument("--projects", default="", help="Optional comma-separated projects to scan")
     args = parser.parse_args()
 
     creds, _ = get_gcp_credentials(scopes=["https://www.googleapis.com/auth/cloud-platform"])
-    creds.refresh(google.auth.transport.requests.Request())
+    if not creds.valid or not creds.token:
+        creds.refresh(google.auth.transport.requests.Request())
     headers = {"Authorization": f"Bearer {creds.token}", "Content-Type": "application/json"}
 
     bq = bigquery.Client(project=args.project, credentials=creds)
@@ -41,10 +43,12 @@ def main() -> None:
         headers=headers,
         projects=projects,
         days=args.days,
+        max_pages=args.max_pages,
     )
+    extra = " (pagination cap reached; re-run with higher --max-pages if needed)" if res.get("truncated") else ""
     print(
         f"    Backfill complete: scanned {res['scanned_projects']} active project(s), "
-        f"ingested {res['new_rows_ingested']} new metadata event(s)."
+        f"ingested {res['new_rows_ingested']} new metadata event(s).{extra}"
     )
 
 

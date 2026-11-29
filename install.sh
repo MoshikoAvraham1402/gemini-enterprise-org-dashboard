@@ -50,21 +50,29 @@ Options:
 EOF
 }
 
+require_arg() {
+  if [[ "$2" -lt 2 ]]; then
+    echo "Error: Option '$1' requires a value." >&2
+    usage
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --project) PROJECT_ID="$2"; shift 2 ;;
-    --org) ORG_ID="$2"; shift 2 ;;
-    --folder) FOLDER_ID="$2"; shift 2 ;;
-    --region) REGION="$2"; shift 2 ;;
-    --bq-location) BQ_LOCATION="$2"; shift 2 ;;
-    --domain) ORG_DOMAIN="$2"; shift 2 ;;
-    --timezone) ORG_TIMEZONE="$2"; shift 2 ;;
-    --billing-table) BILLING_TABLE="$2"; shift 2 ;;
-    --scan-projects) SCAN_PROJECTS="$2"; shift 2 ;;
-    --access) ACCESS_MODE="$2"; shift 2 ;;
-    --min-instances) MIN_INSTANCES="$2"; shift 2 ;;
-    --service) SERVICE_NAME="$2"; shift 2 ;;
-    --backfill-days) BACKFILL_DAYS="$2"; shift 2 ;;
+    --project) require_arg "$1" "$#"; PROJECT_ID="$2"; shift 2 ;;
+    --org) require_arg "$1" "$#"; ORG_ID="$2"; shift 2 ;;
+    --folder) require_arg "$1" "$#"; FOLDER_ID="$2"; shift 2 ;;
+    --region) require_arg "$1" "$#"; REGION="$2"; shift 2 ;;
+    --bq-location) require_arg "$1" "$#"; BQ_LOCATION="$2"; shift 2 ;;
+    --domain) require_arg "$1" "$#"; ORG_DOMAIN="$2"; shift 2 ;;
+    --timezone) require_arg "$1" "$#"; ORG_TIMEZONE="$2"; shift 2 ;;
+    --billing-table) require_arg "$1" "$#"; BILLING_TABLE="$2"; shift 2 ;;
+    --scan-projects) require_arg "$1" "$#"; SCAN_PROJECTS="$2"; shift 2 ;;
+    --access) require_arg "$1" "$#"; ACCESS_MODE="$2"; shift 2 ;;
+    --min-instances) require_arg "$1" "$#"; MIN_INSTANCES="$2"; shift 2 ;;
+    --service) require_arg "$1" "$#"; SERVICE_NAME="$2"; shift 2 ;;
+    --backfill-days) require_arg "$1" "$#"; BACKFILL_DAYS="$2"; shift 2 ;;
     --skip-backfill) SKIP_BACKFILL="true"; shift ;;
     --skip-sink) SKIP_SINK="true"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -74,6 +82,18 @@ done
 
 if [[ "${ACCESS_MODE}" != "iap" && "${ACCESS_MODE}" != "public" ]]; then
   echo "Error: --access must be 'iap' or 'public'." >&2
+  exit 1
+fi
+if ! [[ "${MIN_INSTANCES}" =~ ^[0-9]+$ ]]; then
+  echo "Error: --min-instances must be a non-negative integer." >&2
+  exit 1
+fi
+if ! [[ "${BACKFILL_DAYS}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: --backfill-days must be a positive integer." >&2
+  exit 1
+fi
+if [[ -n "${BILLING_TABLE}" ]] && ! [[ "${BILLING_TABLE}" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+$ ]]; then
+  echo "Error: --billing-table must have format <project>.<dataset>.<table>." >&2
   exit 1
 fi
 
@@ -187,7 +207,21 @@ else
 fi
 
 echo ""
-echo "==> [Step 6/6] Building & deploying hardened Cloud Run service (${SERVICE_NAME})..."
+echo "==> [Step 6/6] Provisioning least-privilege runtime SA & deploying hardened Cloud Run service (${SERVICE_NAME})..."
+SA_EMAIL="ge-dashboard-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+"${VENV_PY}" "${ROOT_DIR}/scripts/harden_cloud_run_security.py" \
+  --project "${PROJECT_ID}" \
+  --org "${ORG_ID}" \
+  --region "${REGION}" \
+  --service "${SERVICE_NAME}" \
+  --access "${ACCESS_MODE}" \
+  --min-instances "${MIN_INSTANCES}" \
+  --raw-dataset "${RAW_LOGS_DATASET}" \
+  --monitoring-dataset "${MONITORING_DATASET}" \
+  --billing-table "${BILLING_TABLE}" \
+  --scan-projects "${SCAN_PROJECTS}" \
+  --iam-only
+
 REQUIRE_IAP="true"
 AUTH_FLAG="--no-allow-unauthenticated"
 if [[ "${ACCESS_MODE}" == "public" ]]; then
@@ -201,6 +235,7 @@ gcloud run deploy "${SERVICE_NAME}" \
   --source "${ROOT_DIR}" \
   --project "${PROJECT_ID}" \
   --region "${REGION}" \
+  --service-account "${SA_EMAIL}" \
   --memory 512Mi \
   --cpu 1 \
   --min-instances "${MIN_INSTANCES}" \
@@ -213,7 +248,7 @@ gcloud run deploy "${SERVICE_NAME}" \
   --quiet
 
 echo ""
-echo "==> Applying least-privilege runtime Service Account & security hardening..."
+echo "==> Finalizing Cloud Run IAP & runtime security hardening..."
 "${VENV_PY}" "${ROOT_DIR}/scripts/harden_cloud_run_security.py" \
   --project "${PROJECT_ID}" \
   --org "${ORG_ID}" \

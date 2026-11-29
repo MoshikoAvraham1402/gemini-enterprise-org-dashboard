@@ -4,6 +4,7 @@
 
 - **Check if Gemini Enterprise logging is active:** Click the **Telemetry Connected / Setup Sink** pill in the top bar to inspect `Historical Events` and `Live Sink Activity`.
 - **Trigger an on-demand sync:** Click **Sync Data** in the top bar to scan Cloud Logging across accessible projects and backfill recent events into `ge_historical_events`.
+- **Verify live streaming view union:** On initial installation, `v_ge_events` queries `ge_historical_events` (populated by `backfill_ge_logs.py` and the **Sync Data** button). Once the Cloud Logging sink creates live tables inside `gemini_enterprise_raw_logs`, re-run `.venv/bin/python scripts/bootstrap_bigquery.py --project YOUR_HOST_PROJECT_ID` to union and trace-correlate the live sink tables directly in `v_ge_events`.
 - **Verify log availability manually:**
   ```bash
   gcloud logging read 'logName:"discoveryengine.googleapis.com"' --project=YOUR_PROJECT_ID --limit=5

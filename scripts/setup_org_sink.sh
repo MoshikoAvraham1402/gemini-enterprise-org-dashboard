@@ -46,6 +46,7 @@ echo "==> [2/3] Provisioning Cloud Logging sink '${SINK_NAME}' on ${SCOPE_LABEL}
 if gcloud logging sinks describe "${SINK_NAME}" "${SCOPE_FLAGS[@]}" >/dev/null 2>&1; then
   gcloud logging sinks update "${SINK_NAME}" "${DESTINATION}" \
     "${SCOPE_FLAGS[@]}" \
+    --use-partitioned-tables \
     --log-filter="${LOG_FILTER}"
 else
   gcloud logging sinks create "${SINK_NAME}" "${DESTINATION}" \
@@ -59,20 +60,26 @@ WRITER_IDENTITY="$(gcloud logging sinks describe "${SINK_NAME}" "${SCOPE_FLAGS[@
 echo "    Sink writer identity: ${WRITER_IDENTITY}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PY_CMD="${PYTHON_BIN:-python3}"
-if [[ -x "${SCRIPT_DIR}/../.venv/bin/python" ]]; then
-  PY_CMD="${SCRIPT_DIR}/../.venv/bin/python"
+if [[ -x "${ROOT_DIR}/.venv/bin/python" ]]; then
+  PY_CMD="${ROOT_DIR}/.venv/bin/python"
 fi
 
 echo "==> [3/3] Granting dataset-scoped BigQuery WRITER access on ${PROJECT_ID}:${RAW_DATASET} to ${WRITER_IDENTITY}..."
-"${PY_CMD}" - "${PROJECT_ID}" "${RAW_DATASET}" "${WRITER_IDENTITY}" <<'PYEOF'
+"${PY_CMD}" - "${ROOT_DIR}" "${PROJECT_ID}" "${RAW_DATASET}" "${WRITER_IDENTITY}" <<'PYEOF'
 import sys
 from google.cloud import bigquery
 
-project_id, dataset_id, writer_identity = sys.argv[1], sys.argv[2], sys.argv[3]
-email = writer_identity.split(":", 1)[1] if ":" in writer_identity else writer_identity
+root_dir, project_id, dataset_id, writer_identity = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+if root_dir not in sys.path:
+    sys.path.insert(0, root_dir)
 
-bq = bigquery.Client(project=project_id)
+from backend.ge_utils import get_gcp_credentials
+
+email = writer_identity.split(":", 1)[1] if ":" in writer_identity else writer_identity
+creds, _ = get_gcp_credentials(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+bq = bigquery.Client(project=project_id, credentials=creds)
 ds = bq.get_dataset(f"{project_id}.{dataset_id}")
 entries = list(ds.access_entries)
 writer_entry = bigquery.AccessEntry("WRITER", "userByEmail", email)

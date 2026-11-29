@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import datetime
 import logging
+import os
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter
+from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
 from backend.ge_utils import (
@@ -20,9 +23,12 @@ from backend.ge_utils import (
     extract_inference_detail_metadata,
     extract_user_activity_metadata,
     merge_trace_events,
+    safe_int,
 )
 
 logger = logging.getLogger("ge_dashboard.collector")
+_SAFE_BQ_IDENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+DEFAULT_MAX_DISCOVERED_PROJECTS = max(1, min(1000, safe_int(os.getenv("MAX_DISCOVERED_PROJECTS"), 200)))
 
 _http = requests.Session()
 _adapter = HTTPAdapter(pool_connections=24, pool_maxsize=48)
@@ -197,6 +203,7 @@ def discover_accessible_projects(
     headers: dict[str, str],
     configured_projects: list[str] | None = None,
     host_project: str = "",
+    max_projects: int | None = None,
 ) -> list[dict[str, str]]:
     """Return active accessible GCP projects via Cloud Resource Manager v3."""
     if configured_projects:
@@ -206,11 +213,12 @@ def discover_accessible_projects(
             if p
         ]
 
+    cap = max_projects if (max_projects is not None and max_projects > 0) else DEFAULT_MAX_DISCOVERED_PROJECTS
     projects: list[dict[str, str]] = []
     page_token: str | None = None
     try:
         while True:
-            params: dict[str, Any] = {"pageSize": 200}
+            params: dict[str, Any] = {"pageSize": min(200, cap)}
             if page_token:
                 params["pageToken"] = page_token
             r = _http.get(
@@ -220,6 +228,10 @@ def discover_accessible_projects(
                 timeout=8,
             )
             if r.status_code != 200:
+                logger.warning(
+                    "Project discovery returned HTTP %s (ensure resourcemanager.projects.get is granted).",
+                    r.status_code,
+                )
                 break
             data = r.json()
             for p in data.get("projects", []):
@@ -232,24 +244,35 @@ def discover_accessible_projects(
                             "display_name": p.get("displayName") or p["projectId"],
                         }
                     )
+                    if len(projects) >= cap:
+                        break
             page_token = data.get("nextPageToken")
-            if not page_token or len(projects) >= 25:
+            if len(projects) >= cap:
+                if page_token:
+                    logger.warning(
+                        "Project discovery capped at %d projects; set ORG_PROJECTS or MAX_DISCOVERED_PROJECTS to widen scope.",
+                        cap,
+                    )
+                break
+            if not page_token:
                 break
     except Exception as exc:
         logger.warning("Project discovery failed: %s", exc)
 
-    if not projects and host_project:
-        projects.append({"project_id": host_project, "project_number": "", "display_name": host_project})
+    if host_project and not any(p["project_id"] == host_project for p in projects):
+        projects.insert(0, {"project_id": host_project, "project_number": "", "display_name": host_project})
     return projects
 
 
 def _fetch_project_serviceusage_quotas(
     headers: dict[str, str],
     project_id: str,
+    quota_project: str = "",
 ) -> dict[str, dict[str, Any]]:
     """Fetch all discoveryengine consumerQuotaMetrics for a single project."""
     out: dict[str, dict[str, Any]] = {}
     page_token: str | None = None
+    billing_project = quota_project or project_id
     try:
         while True:
             params: dict[str, Any] = {"pageSize": 200}
@@ -257,7 +280,7 @@ def _fetch_project_serviceusage_quotas(
                 params["pageToken"] = page_token
             r = _http.get(
                 f"https://serviceusage.googleapis.com/v1beta1/projects/{project_id}/services/discoveryengine.googleapis.com/consumerQuotaMetrics",
-                headers={**headers, "X-Goog-User-Project": project_id},
+                headers={**headers, "X-Goog-User-Project": billing_project},
                 params=params,
                 timeout=10,
             )
@@ -301,6 +324,47 @@ def _extract_regional_limits(metric_obj: dict[str, Any]) -> dict[str, int]:
     return regional
 
 
+def _point_value(pt: dict[str, Any]) -> int:
+    v = pt.get("value") or {}
+    if "int64Value" in v and v["int64Value"] is not None:
+        return safe_int(v["int64Value"], 0)
+    if "doubleValue" in v and v["doubleValue"] is not None:
+        return safe_int(v["doubleValue"], 0)
+    return 0
+
+
+def _aggregate_series_points(metric_kind: str, pts: list[dict[str, Any]]) -> int:
+    """Aggregate Cloud Monitoring timeSeries points accurately for GAUGE, DELTA, and CUMULATIVE kinds.
+
+    Cloud Monitoring v3 returns points in reverse chronological order (newest first).
+    """
+    if not pts:
+        return 0
+    kind = (metric_kind or "").upper()
+    if kind == "GAUGE":
+        return max(0, _point_value(pts[0]))
+    if kind == "CUMULATIVE":
+        if len(pts) == 1:
+            return max(0, _point_value(pts[0]))
+        # Walk oldest -> newest; sum positive increments and add full counter value after resets.
+        ordered = list(reversed(pts))
+        total = 0
+        prev_val = _point_value(ordered[0])
+        prev_start = (ordered[0].get("interval") or {}).get("startTime")
+        for pt in ordered[1:]:
+            cur_val = _point_value(pt)
+            cur_start = (pt.get("interval") or {}).get("startTime")
+            if (cur_start and prev_start and cur_start != prev_start) or cur_val < prev_val:
+                total += max(0, cur_val)
+            else:
+                total += max(0, cur_val - prev_val)
+            prev_val = cur_val
+            prev_start = cur_start
+        return max(0, total)
+    # DELTA (default)
+    return max(0, sum(_point_value(pt) for pt in pts))
+
+
 def _fetch_monitoring_quota_usage(
     headers: dict[str, str],
     project_id: str,
@@ -316,53 +380,58 @@ def _fetch_monitoring_quota_usage(
     results: dict[str, dict[str, int]] = {}
     for suffix, field in (("usage", "used"), ("exceeded", "exceeded")):
         mtype = f"discoveryengine.googleapis.com/quota/{short_metric}/{suffix}"
+        page_token: str | None = None
+        pages = 0
+        got_any_series = False
         try:
-            r = _http.get(
-                f"https://monitoring.googleapis.com/v3/projects/{project_id}/timeSeries",
-                headers=headers,
-                params={
+            while pages < 5:
+                params: dict[str, Any] = {
                     "filter": f'metric.type = "{mtype}"',
                     "interval.startTime": start,
                     "interval.endTime": end,
-                    "pageSize": 30,
-                },
-                timeout=5,
-            )
-            if r.status_code != 200:
-                if suffix == "usage":
+                    "pageSize": 100,
+                }
+                if page_token:
+                    params["pageToken"] = page_token
+                r = _http.get(
+                    f"https://monitoring.googleapis.com/v3/projects/{project_id}/timeSeries",
+                    headers=headers,
+                    params=params,
+                    timeout=5,
+                )
+                if r.status_code != 200:
                     break
-                continue
-            ts_list = r.json().get("timeSeries", [])
-            if not ts_list and suffix == "usage":
-                break
-            for series in ts_list:
-                ml = series.get("metric", {}).get("labels", {})
-                rl = series.get("resource", {}).get("labels", {})
-                loc = str(ml.get("regional_location") or rl.get("location") or "global")
-                pts = series.get("points", [])
-                if not pts:
-                    continue
-                total_val = 0
-                metric_kind = series.get("metricKind", "")
-                if metric_kind == "GAUGE":
-                    v = pts[0].get("value", {})
-                    total_val = int(v.get("int64Value") or v.get("doubleValue") or 0)
-                else:
-                    for pt in pts:
-                        v = pt.get("value", {})
-                        total_val += int(v.get("int64Value") or v.get("doubleValue") or 0)
-                entry = results.setdefault(loc, {"used": 0, "exceeded": 0})
-                entry[field] = max(entry[field], total_val)
+                payload = r.json()
+                ts_list = payload.get("timeSeries", [])
+                if ts_list:
+                    got_any_series = True
+                for series in ts_list:
+                    ml = series.get("metric", {}).get("labels", {})
+                    rl = series.get("resource", {}).get("labels", {})
+                    loc = str(ml.get("regional_location") or rl.get("location") or "global")
+                    pts = series.get("points", [])
+                    if not pts:
+                        continue
+                    total_val = _aggregate_series_points(series.get("metricKind", ""), pts)
+                    entry = results.setdefault(loc, {"used": 0, "exceeded": 0})
+                    entry[field] = max(entry[field], total_val)
+                page_token = payload.get("nextPageToken")
+                pages += 1
+                if not page_token:
+                    break
         except Exception:
             if suffix == "usage":
                 break
             continue
+        if suffix == "usage" and not got_any_series:
+            break
     return results
 
 
 def collect_org_quotas_and_licenses(
     headers: dict[str, str],
     projects: list[dict[str, str]],
+    quota_project: str = "",
 ) -> dict[str, Any]:
     """Collect live pooled WTU/feature quotas, license configs, user licenses, and apps across all projects."""
     quota_entries: list[dict[str, Any]] = []
@@ -373,6 +442,7 @@ def collect_org_quotas_and_licenses(
 
     def _scan_project(proj: dict[str, str]) -> dict[str, Any]:
         pid = proj["project_id"]
+        billing_project = quota_project or pid
         p_engines: list[dict[str, Any]] = []
         p_lcs: list[dict[str, Any]] = []
         p_uls: list[dict[str, Any]] = []
@@ -383,7 +453,7 @@ def collect_org_quotas_and_licenses(
         for loc in ("global", "us", "eu"):
             prefix = "" if loc == "global" else f"{loc}-"
             base = f"https://{prefix}discoveryengine.googleapis.com"
-            hdr = {**headers, "X-Goog-User-Project": pid}
+            hdr = {**headers, "X-Goog-User-Project": billing_project}
 
             # 1. Engines / Gemini Enterprise Apps
             try:
@@ -420,7 +490,7 @@ def collect_org_quotas_and_licenses(
                     for st in r_st.json().get("licenseConfigUsageStats", []):
                         lc_name = st.get("licenseConfig")
                         if lc_name:
-                            p_usage_map[lc_name] = int(st.get("usedLicenseCount") or 0)
+                            p_usage_map[lc_name] = safe_int(st.get("usedLicenseCount"), 0)
             except Exception:
                 pass
 
@@ -453,7 +523,7 @@ def collect_org_quotas_and_licenses(
                             if start_d.get("year")
                             else ""
                         )
-                        seat_count = int(lc.get("licenseCount") or 0)
+                        seat_count = safe_int(lc.get("licenseCount"), 0)
                         used_count = p_usage_map.get(name, 0)
                         p_lcs.append(
                             {
@@ -515,7 +585,7 @@ def collect_org_quotas_and_licenses(
         # 5. Live Service Usage Quotas (only if project has engines or active licenses)
         p_quotas: list[dict[str, Any]] = []
         if p_engines or any(lc["state"] == "ACTIVE" for lc in p_lcs):
-            su_metrics = _fetch_project_serviceusage_quotas(headers, pid)
+            su_metrics = _fetch_project_serviceusage_quotas(headers, pid, quota_project=billing_project)
             candidate_specs: list[tuple[dict[str, str], dict[str, int], dict[str, int], list[str]]] = []
             for spec in ALL_QUOTA_SPECS:
                 if spec["key"] == "free_trial_wtu" and not has_active_free_trial:
@@ -632,8 +702,12 @@ def sync_recent_ge_logs_to_bigquery(
     headers: dict[str, str],
     projects: list[dict[str, str]],
     days: int = 30,
+    max_pages: int = 8,
 ) -> dict[str, Any]:
     """Pull recent Gemini Enterprise Cloud Logging metadata across accessible projects and append deduplicated rows to BigQuery."""
+    if not _SAFE_BQ_IDENT_RE.match(host_project) or not _SAFE_BQ_IDENT_RE.match(dataset_id):
+        raise ValueError("Invalid BigQuery host_project or dataset_id identifier.")
+
     table_fqn = f"{host_project}.{dataset_id}.ge_historical_events"
     since_ts = (
         datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
@@ -658,11 +732,21 @@ def sync_recent_ge_logs_to_bigquery(
         for row in job.result():
             if row.insert_id:
                 existing_ids.add(str(row.insert_id))
+    except NotFound:
+        logger.info("Historical table %s not found yet; skipping dedup lookup.", table_fqn)
     except Exception as exc:
-        logger.warning("Could not fetch existing insert_ids from %s: %s", table_fqn, exc)
+        logger.warning("Aborting sync: could not fetch existing insert_ids from %s: %s", table_fqn, exc)
+        return {
+            "scanned_projects": 0,
+            "new_rows_ingested": 0,
+            "truncated": False,
+            "error": "Failed to check existing events before sync.",
+        }
 
     all_rows: list[dict[str, Any]] = []
     scanned_projects = 0
+    truncated = False
+    page_limit = max(1, int(max_pages or 8))
 
     for proj in projects:
         pid = proj["project_id"]
@@ -677,7 +761,7 @@ def sync_recent_ge_logs_to_bigquery(
         ):
             page_token: str | None = None
             pages = 0
-            while pages < 8:
+            while pages < page_limit:
                 body: dict[str, Any] = {
                     "resourceNames": [f"projects/{pid}"],
                     "filter": f'logName="projects/{pid}/logs/discoveryengine.googleapis.com%2F{suffix}" AND timestamp>="{since_ts}"',
@@ -687,7 +771,7 @@ def sync_recent_ge_logs_to_bigquery(
                 if page_token:
                     body["pageToken"] = page_token
                 try:
-                    r = requests.post(
+                    r = _http.post(
                         "https://logging.googleapis.com/v2/entries:list",
                         headers=headers,
                         json=body,
@@ -698,13 +782,25 @@ def sync_recent_ge_logs_to_bigquery(
                     data = r.json()
                     entries = data.get("entries", [])
                     for entry in entries:
-                        bucket.append(extractor(entry, pid))
+                        try:
+                            bucket.append(extractor(entry, pid))
+                        except Exception as parse_exc:
+                            logger.debug("Skipped malformed %s entry in %s: %s", suffix, pid, parse_exc)
                     page_token = data.get("nextPageToken")
                     pages += 1
                     if not page_token or not entries:
                         break
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Log fetch failed for %s (%s): %s", pid, suffix, exc)
                     break
+            if page_token:
+                truncated = True
+                logger.warning(
+                    "Log sync reached page cap (%d pages) for %s (%s); older events remain.",
+                    page_limit,
+                    pid,
+                    suffix,
+                )
 
         if user_evs or inf_evs or conn_evs:
             scanned_projects += 1
@@ -717,19 +813,24 @@ def sync_recent_ge_logs_to_bigquery(
 
     inserted = 0
     if all_rows:
-        # Insert in batches of 500 via load_table_from_json (works even on newly created tables without streaming buffer issues)
-        for i in range(0, len(all_rows), 500):
-            batch = all_rows[i : i + 500]
+        # Use free BigQuery batch load (load_table_from_json) to avoid streaming insert fees and streaming-buffer delays.
+        load_cfg = bigquery.LoadJobConfig(
+            write_disposition=bigquery.WriteDisposition.WRITE_APPEND,
+            source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
+            ignore_unknown_values=True,
+            labels={"datacloud": "gemini_enterprise"},
+        )
+        for i in range(0, len(all_rows), 2000):
+            batch = all_rows[i : i + 2000]
             try:
-                errors = bq.insert_rows_json(table_fqn, batch)
-                if not errors:
-                    inserted += len(batch)
-                else:
-                    logger.warning("BigQuery insert_rows_json partial errors: %s", errors[:3])
+                load_job = bq.load_table_from_json(batch, table_fqn, job_config=load_cfg)
+                load_job.result(timeout=60)
+                inserted += len(batch)
             except Exception as exc:
-                logger.warning("BigQuery insert failed for batch: %s", exc)
+                logger.warning("BigQuery batch load failed for batch of %d rows: %s", len(batch), exc)
 
     return {
         "scanned_projects": scanned_projects,
         "new_rows_ingested": inserted,
+        "truncated": truncated,
     }

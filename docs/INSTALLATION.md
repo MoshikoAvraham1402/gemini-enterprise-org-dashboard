@@ -8,7 +8,7 @@ This guide covers everything needed to install, configure, upgrade, and uninstal
 
 ### Required Tools (Skip if using Google Cloud Shell)
 - [Google Cloud SDK (`gcloud` and `bq`)](https://cloud.google.com/sdk/docs/install) authenticated (`gcloud auth login` and `gcloud auth application-default login`).
-- **Python 3.10+** (`python3 -m venv` available).
+- **Python 3.11+** (`python3 -m venv` available).
 
 ### Required GCP Permissions for the Installer
 

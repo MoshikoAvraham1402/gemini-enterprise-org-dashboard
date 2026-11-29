@@ -31,6 +31,7 @@ READ_ONLY_DE_PERMISSIONS = [
     "discoveryengine.licenseConfigs.list",
     "discoveryengine.userStores.get",
     "discoveryengine.userStores.listUserLicenses",
+    "resourcemanager.projects.get",
 ]
 REVOKED_OVERPRIVILEGED_ROLES = (
     "roles/discoveryengine.agentspaceAdmin",
@@ -100,7 +101,7 @@ def ensure_project_roles(
     r_pol = requests.post(
         f"https://cloudresourcemanager.googleapis.com/v1/projects/{project_id}:getIamPolicy",
         headers=headers,
-        json={},
+        json={"options": {"requestedPolicyVersion": 3}},
         timeout=15,
     )
     if r_pol.status_code in (403, 404, 429):
@@ -108,6 +109,7 @@ def ensure_project_roles(
         return
     r_pol.raise_for_status()
     policy = r_pol.json()
+    policy["version"] = max(int(policy.get("version") or 1), 3)
     bindings: list[dict[str, Any]] = policy.setdefault("bindings", [])
     member = f"serviceAccount:{sa_email}"
 
@@ -196,10 +198,13 @@ def grant_bq_access(
     for tbl_name in ("ge_historical_events", "ge_org_snapshot"):
         tbl_fqn = f"{project_id}.{monitoring_dataset}.{tbl_name}"
         try:
-            policy = bq.get_iam_policy(tbl_fqn)
+            policy = bq.get_iam_policy(tbl_fqn, requested_policy_version=3)
+            policy.version = max(int(getattr(policy, "version", 1) or 1), 3)
             member = f"serviceAccount:{sa_email}"
             already = any(
-                b.get("role") == "roles/bigquery.dataEditor" and member in b.get("members", set())
+                b.get("role") == "roles/bigquery.dataEditor"
+                and not b.get("condition")
+                and member in b.get("members", set())
                 for b in policy.bindings
             )
             if not already:
@@ -222,6 +227,68 @@ def grant_bq_access(
                 print(f"    Granted READER on billing dataset {b_proj}.{b_ds}.")
         except Exception as exc:
             print(f"    [Warning] Could not grant READER on billing dataset {b_proj}.{b_ds}: {exc}")
+
+
+def ensure_iap_service_agent_invoker(
+    headers: dict[str, str],
+    project_id: str,
+    region: str,
+    service: str,
+) -> None:
+    """Provision the Google-managed IAP service agent and grant it roles/run.invoker on the Cloud Run service."""
+    r_proj = requests.get(
+        f"https://cloudresourcemanager.googleapis.com/v1/projects/{project_id}",
+        headers=headers,
+        timeout=15,
+    )
+    if r_proj.status_code != 200:
+        print(f"    [Warning] Could not resolve projectNumber for IAP service agent (HTTP {r_proj.status_code}).")
+        return
+    project_number = str(r_proj.json().get("projectNumber") or "").strip()
+    if not project_number:
+        return
+
+    # Ensure IAP service identity exists (idempotent)
+    requests.post(
+        f"https://serviceusage.googleapis.com/v1beta1/projects/{project_id}/services/iap.googleapis.com:generateServiceIdentity",
+        headers=headers,
+        json={},
+        timeout=15,
+    )
+
+    iap_member = f"serviceAccount:service-{project_number}@gcp-sa-iap.iam.gserviceaccount.com"
+    svc_base = f"https://run.googleapis.com/v2/projects/{project_id}/locations/{region}/services/{service}"
+    r_pol = requests.get(
+        f"{svc_base}:getIamPolicy",
+        headers=headers,
+        params={"options.requestedPolicyVersion": 3},
+        timeout=15,
+    )
+    if r_pol.status_code != 200:
+        print(f"    [Warning] Could not read Cloud Run IAM policy for IAP agent (HTTP {r_pol.status_code}).")
+        return
+    policy = r_pol.json()
+    policy["version"] = max(int(policy.get("version") or 1), 3)
+    bindings: list[dict[str, Any]] = policy.setdefault("bindings", [])
+    found = next((b for b in bindings if b.get("role") == "roles/run.invoker" and not b.get("condition")), None)
+    changed = False
+    if found is None:
+        bindings.append({"role": "roles/run.invoker", "members": [iap_member]})
+        changed = True
+    elif iap_member not in found.setdefault("members", []):
+        found["members"].append(iap_member)
+        changed = True
+    if changed:
+        r_set = requests.post(
+            f"{svc_base}:setIamPolicy",
+            headers=headers,
+            json={"policy": policy},
+            timeout=15,
+        )
+        r_set.raise_for_status()
+        print(f"    Granted roles/run.invoker to IAP service agent {iap_member}.")
+    else:
+        print(f"    IAP service agent {iap_member} already has roles/run.invoker.")
 
 
 def harden_cloud_run(
@@ -265,13 +332,26 @@ def harden_cloud_run(
     r_patch.raise_for_status()
     op_name = r_patch.json().get("name")
     if op_name:
+        op_done = False
         for _ in range(45):
             time.sleep(2)
             r_op = requests.get(f"https://run.googleapis.com/v2/{op_name}", headers=headers, timeout=15)
-            if r_op.status_code == 200 and r_op.json().get("done"):
-                break
+            if r_op.status_code == 200:
+                op_data = r_op.json()
+                if op_data.get("done"):
+                    if op_data.get("error"):
+                        raise RuntimeError(f"Cloud Run update operation failed: {op_data['error']}")
+                    op_done = True
+                    break
+        if not op_done:
+            raise RuntimeError(f"Timed out waiting for Cloud Run update operation {op_name}.")
 
-    final = requests.get(svc_url, headers=headers, timeout=15).json()
+    if access_mode == "iap":
+        ensure_iap_service_agent_invoker(headers, project_id, region, service)
+
+    final_resp = requests.get(svc_url, headers=headers, timeout=15)
+    final_resp.raise_for_status()
+    final = final_resp.json()
     print("[OK] Cloud Run Hardened Configuration Active:")
     print(
         json.dumps(
@@ -292,7 +372,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", required=True)
     parser.add_argument("--org", default="")
-    parser.add_argument("--region", default="europe-west1")
+    parser.add_argument("--region", default="us-central1")
     parser.add_argument("--service", default="gemini-enterprise-dashboard")
     parser.add_argument("--access", choices=["iap", "public"], default="iap")
     parser.add_argument("--min-instances", type=int, default=0)
@@ -300,6 +380,11 @@ def main() -> None:
     parser.add_argument("--monitoring-dataset", default="gemini_enterprise_monitoring")
     parser.add_argument("--billing-table", default="")
     parser.add_argument("--scan-projects", default="")
+    parser.add_argument(
+        "--iam-only",
+        action="store_true",
+        help="Provision runtime Service Account & least-privilege IAM only (before Cloud Run deploy).",
+    )
     args = parser.parse_args()
 
     headers = get_headers()
@@ -350,7 +435,8 @@ def main() -> None:
             ensure_project_roles(headers, pid, sa_email, cross_roles)
 
     grant_bq_access(args.project, sa_email, args.raw_dataset, args.monitoring_dataset, args.billing_table)
-    harden_cloud_run(headers, args.project, args.region, args.service, sa_email, args.access, args.min_instances)
+    if not args.iam_only:
+        harden_cloud_run(headers, args.project, args.region, args.service, sa_email, args.access, args.min_instances)
 
 
 if __name__ == "__main__":

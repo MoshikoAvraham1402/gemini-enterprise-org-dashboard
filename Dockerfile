@@ -1,8 +1,8 @@
 # Build Stage: React 19 + Vite 7 + Tailwind CSS v4 SPA
 FROM node:24-slim AS frontend-builder
 WORKDIR /app/frontend
-COPY frontend/package.json ./
-RUN npm install --no-audit --no-fund
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
@@ -30,4 +30,4 @@ RUN chown -R root:root /app && \
 USER 10001:10001
 EXPOSE 8080
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-server-header", "--limit-concurrency", "50", "--timeout-keep-alive", "5"]
+CMD ["sh", "-c", "exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8080} --no-server-header --limit-concurrency 50 --timeout-keep-alive 5"]
