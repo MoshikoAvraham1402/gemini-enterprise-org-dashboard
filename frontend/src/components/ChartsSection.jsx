@@ -213,7 +213,11 @@ export default function ChartsSection({
     };
   }, [dailyTrend, lens, darkMode, isMobile]);
 
-  const totalModelTokens = Math.max(1, models.reduce((s, m) => s + Number(m.total_tokens || m.requests || 0), 0));
+  const hasModelTokens = models.some((m) => Number(m.total_tokens || 0) > 0);
+  const totalModelBasis = Math.max(
+    1,
+    models.reduce((s, m) => s + Number(hasModelTokens ? m.total_tokens || 0 : m.requests || 0), 0)
+  );
   const totalAppReqs = Math.max(1, apps.reduce((s, a) => s + Number(a.requests || 0), 0));
 
   return (
@@ -272,8 +276,8 @@ export default function ChartsSection({
           </div>
           <div className="space-y-3">
             {models.slice(0, 5).map((m) => {
-              const basis = Number(m.total_tokens || m.requests || 0);
-              const pct = Math.min(100, (basis / totalModelTokens) * 100);
+              const basis = Number(hasModelTokens ? m.total_tokens || 0 : m.requests || 0);
+              const pct = Math.min(100, (basis / totalModelBasis) * 100);
               return (
                 <button
                   key={m.model_id}

@@ -66,7 +66,7 @@ export function formatClockTime(iso) {
 
 export function csvCell(value) {
   const str = String(value ?? '');
-  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  const safe = /^[\s]*[=+\-@\t\r]/.test(str) ? `'${str}` : str;
   return `"${safe.replace(/"/g, '""')}"`;
 }
 

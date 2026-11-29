@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import EChartBox from './EChartBox';
-import { Receipt, Search, PiggyBank, CreditCard, TrendingUp } from 'lucide-react';
+import { Receipt, Search, PiggyBank, CreditCard, TrendingUp, AlertCircle } from 'lucide-react';
 import { formatCurrency, formatNumber, formatReadableDate } from '../utils/formatters';
 
 export default function FinOpsBillingView({ billing, kpis, darkMode = false }) {
@@ -85,6 +85,16 @@ export default function FinOpsBillingView({ billing, kpis, darkMode = false }) {
 
   return (
     <div className="space-y-6">
+      {billing?.error && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-[#FAD2CF] dark:border-[#5C1E1B] bg-[#FCE8E6] dark:bg-[#2E1413] px-4 py-3 text-xs text-[#A50E0E] dark:text-[#F28B82] flex items-center gap-2.5"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="font-medium">{billing.error}</span>
+        </div>
+      )}
+
       {/* FinOps Summary KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="g-card p-5">
@@ -177,11 +187,14 @@ export default function FinOpsBillingView({ billing, kpis, darkMode = false }) {
             </p>
           </div>
           <div className="relative w-full sm:w-64">
-            <Search className="w-3.5 h-3.5 text-[#5F6368] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <label htmlFor="sku-search-input" className="visually-hidden">
+              Filter billing SKUs or projects
+            </label>
+            <Search className="w-3.5 h-3.5 text-[#5F6368] absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
             <input
               id="sku-search-input"
               name="skuSearch"
-              type="text"
+              type="search"
               value={skuSearch}
               onChange={(e) => setSkuSearch(e.target.value)}
               placeholder="Filter SKUs or projects..."
@@ -192,8 +205,8 @@ export default function FinOpsBillingView({ billing, kpis, darkMode = false }) {
 
         {/* Mobile SKU Cards */}
         <div className="md:hidden divide-y divide-[#EEF3F8] dark:divide-[#282A2C]">
-          {filteredSkus.map((s, idx) => (
-            <div key={idx} className="p-4 space-y-1.5">
+          {filteredSkus.map((s) => (
+            <div key={`${s.service_desc}-${s.sku_desc}-${s.project_id || 'org'}`} className="p-4 space-y-1.5">
               <div className="flex items-start justify-between gap-2">
                 <p className="text-xs font-semibold text-[#1F1F1F] dark:text-[#E3E3E3] leading-snug">{s.sku_desc}</p>
                 <span className="font-mono text-xs font-bold text-[#1F1F1F] dark:text-[#E3E3E3] shrink-0">
@@ -215,21 +228,24 @@ export default function FinOpsBillingView({ billing, kpis, darkMode = false }) {
         </div>
 
         {/* Desktop SKU Table */}
-        <div className="hidden md:block overflow-x-auto">
+        <div role="region" aria-label="Live Cloud Billing SKU Ledger" tabIndex={0} className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
+            <caption className="visually-hidden">
+              Google Cloud Billing SKUs for Gemini Enterprise, Vertex AI Search, and Discovery Engine
+            </caption>
             <thead>
               <tr className="bg-[#F0F4F9] dark:bg-[#282A2C] text-[11px] font-bold uppercase tracking-wider text-[#5F6368] dark:text-[#9AA0A6] border-b border-[#DDE3EA] dark:border-[#333537]">
-                <th className="py-3 px-4">Service</th>
-                <th className="py-3 px-3">SKU Description</th>
-                <th className="py-3 px-3">Project</th>
-                <th className="py-3 px-3 text-right">Gross ($)</th>
-                <th className="py-3 px-3 text-right">Credits ($)</th>
-                <th className="py-3 px-4 text-right">Net ($)</th>
+                <th scope="col" className="py-3 px-4">Service</th>
+                <th scope="col" className="py-3 px-3">SKU Description</th>
+                <th scope="col" className="py-3 px-3">Project</th>
+                <th scope="col" className="py-3 px-3 text-right">Gross ($)</th>
+                <th scope="col" className="py-3 px-3 text-right">Credits ($)</th>
+                <th scope="col" className="py-3 px-4 text-right">Net ($)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EEF3F8] dark:divide-[#282A2C] text-xs">
-              {filteredSkus.map((s, idx) => (
-                <tr key={idx} className="hover:bg-[#F0F4F9]/60 dark:hover:bg-[#282A2C]/60 transition-colors">
+              {filteredSkus.map((s) => (
+                <tr key={`${s.service_desc}-${s.sku_desc}-${s.project_id || 'org'}`} className="hover:bg-[#F0F4F9]/60 dark:hover:bg-[#282A2C]/60 transition-colors">
                   <td className="py-3.5 px-4 font-semibold text-[#444746] dark:text-[#C4C7C5]">{s.service_desc}</td>
                   <td className="py-3.5 px-3 text-[#1F1F1F] dark:text-[#E3E3E3]">{s.sku_desc}</td>
                   <td className="py-3.5 px-3 font-mono text-[#5F6368] dark:text-[#9AA0A6]">{s.project_id || '—'}</td>

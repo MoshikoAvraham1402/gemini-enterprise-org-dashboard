@@ -139,11 +139,14 @@ export default function UsersAndLicensesView({
 
           <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full lg:w-auto">
             <div className="relative flex-1 sm:flex-initial">
-              <Search className="w-3.5 h-3.5 text-[#5F6368] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <label htmlFor="user-search-input" className="visually-hidden">
+                Search users or apps
+              </label>
+              <Search className="w-3.5 h-3.5 text-[#5F6368] absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
               <input
                 id="user-search-input"
                 name="userSearch"
-                type="text"
+                type="search"
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
@@ -264,27 +267,75 @@ export default function UsersAndLicensesView({
         </div>
 
         {/* Desktop Table View */}
-        <div className="hidden md:block overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Per-user Gemini Enterprise usage and license table"
+          tabIndex={0}
+          className="hidden md:block overflow-x-auto"
+        >
           <table className="w-full text-left border-collapse">
+            <caption className="visually-hidden">
+              Per-user Gemini Enterprise usage, tokens, weekly WTU cap share, and license status
+            </caption>
             <thead>
               <tr className="sticky top-0 z-10 bg-[#F0F4F9] dark:bg-[#282A2C] text-[11px] font-bold uppercase tracking-wider text-[#5F6368] dark:text-[#9AA0A6] border-b border-[#DDE3EA] dark:border-[#333537]">
-                <th className="py-3 px-4">User Principal</th>
-                <th className="py-3 px-3">License</th>
-                <th className="py-3 px-3 cursor-pointer hover:text-[#1F1F1F] dark:hover:text-white" onClick={() => toggleSort('requests')}>
-                  <span className="inline-flex items-center gap-1">Requests <ArrowUpDown className="w-3 h-3" /></span>
+                <th scope="col" className="py-3 px-4">User Principal</th>
+                <th scope="col" className="py-3 px-3">License</th>
+                <th
+                  scope="col"
+                  aria-sort={sortBy === 'requests' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
+                  className="p-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('requests')}
+                    className="w-full py-3 px-3 inline-flex items-center gap-1 uppercase tracking-wider font-bold hover:text-[#1F1F1F] dark:hover:text-white"
+                  >
+                    Requests <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
+                  </button>
                 </th>
-                <th className="py-3 px-3 cursor-pointer hover:text-[#1F1F1F] dark:hover:text-white" onClick={() => toggleSort('total_tokens')}>
-                  <span className="inline-flex items-center gap-1">Total Tokens <ArrowUpDown className="w-3 h-3" /></span>
+                <th
+                  scope="col"
+                  aria-sort={sortBy === 'total_tokens' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
+                  className="p-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('total_tokens')}
+                    className="w-full py-3 px-3 inline-flex items-center gap-1 uppercase tracking-wider font-bold hover:text-[#1F1F1F] dark:hover:text-white"
+                  >
+                    Total Tokens <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
+                  </button>
                 </th>
-                <th className="py-3 px-3 cursor-pointer hover:text-[#1F1F1F] dark:hover:text-white" onClick={() => toggleSort('wtu_7d')}>
-                  <span className="inline-flex items-center gap-1">7d WTU vs Cap <ArrowUpDown className="w-3 h-3" /></span>
+                <th
+                  scope="col"
+                  aria-sort={sortBy === 'wtu_7d' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
+                  className="p-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('wtu_7d')}
+                    className="w-full py-3 px-3 inline-flex items-center gap-1 uppercase tracking-wider font-bold hover:text-[#1F1F1F] dark:hover:text-white"
+                  >
+                    7d WTU vs Cap <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
+                  </button>
                 </th>
-                <th className="py-3 px-3">Cache Hit</th>
-                <th className="py-3 px-3 cursor-pointer hover:text-[#1F1F1F] dark:hover:text-white" onClick={() => toggleSort('est_cost_usd')}>
-                  <span className="inline-flex items-center gap-1">Est. Value <ArrowUpDown className="w-3 h-3" /></span>
+                <th scope="col" className="py-3 px-3">Cache Hit</th>
+                <th
+                  scope="col"
+                  aria-sort={sortBy === 'est_cost_usd' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
+                  className="p-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('est_cost_usd')}
+                    className="w-full py-3 px-3 inline-flex items-center gap-1 uppercase tracking-wider font-bold hover:text-[#1F1F1F] dark:hover:text-white"
+                  >
+                    Est. Value <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
+                  </button>
                 </th>
-                <th className="py-3 px-3">Primary Model / App</th>
-                <th className="py-3 px-4 text-right">Last Seen</th>
+                <th scope="col" className="py-3 px-3">Primary Model / App</th>
+                <th scope="col" className="py-3 px-4 text-right">Last Seen</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EEF3F8] dark:divide-[#282A2C] text-xs">
@@ -304,7 +355,16 @@ export default function UsersAndLicensesView({
                   >
                     <td className="py-3.5 px-4 font-semibold text-[#1F1F1F] dark:text-[#E3E3E3]">
                       <div className="flex items-center gap-2">
-                        <span className="truncate max-w-[220px]">{u.user_email}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectUser?.(u.user_email);
+                          }}
+                          className="truncate max-w-[220px] text-left hover:text-[#1A73E8] dark:hover:text-[#8AB4F8] rounded-sm"
+                        >
+                          {u.user_email}
+                        </button>
                         {u.is_dormant && (
                           <span className="rounded-full bg-[#FEF7E0] dark:bg-[#33270A] text-[#B06000] dark:text-[#FDD663] px-2 py-0.5 text-[10px] font-semibold">
                             Inactive
